@@ -78,8 +78,11 @@ and GPIO 20 for the RGB LED.
   Wi-Fi, Thread, console, board, and NFC configuration.
 - `SECURITY.md` documents the security boundary and production caveats.
 
-No firmware image, flash dump, Matter fabric data, PIN, private key, persistent
-Aliro key, network address, or commissioned-device state is included.
+No firmware image, flash dump, Matter fabric data, device-unique setup code,
+private key, persistent Aliro key, network address, or commissioned-device
+state is included. The only setup code written down here is the public Matter
+SDK test code for the educational and workshop build, under
+[Commissioning and validation](#commissioning-and-validation).
 
 ## Install the prerequisites and SDKs
 
@@ -226,9 +229,32 @@ does not fire on the way to eight clicks.
 
 ## Commissioning and validation
 
-1. Flash the firmware and use the Matter onboarding information printed by the
-   example to add the lock to Apple Home or another compatible Matter
-   controller. Select Wi-Fi or Thread with the button before this step.
+This is the educational and workshop version. Every device uses the same fixed,
+public Matter SDK test setup code:
+
+| Field | Value |
+| --- | --- |
+| Manual pairing code | `3497-011-2332` (`34970112332`) |
+| QR payload | `MT:Y.K9042C00KA0648G00` |
+| Passcode | `20202021` |
+| Discriminator | `3840` |
+
+These are the public SDK test onboarding defaults (vendor ID 65521 / `0xFFF1`,
+product ID 32768 / `0x8000`) together with a test DAC. They are for demos and
+development only, never for a production or installed lock. Publishing them is
+intentional. The next version will generate a unique setup code on each device
+at runtime. Those device-unique codes are not stored in this repository and are
+not written down here.
+
+Apple Home shows an **uncertified accessory** prompt for this test identity.
+Accept that prompt when commissioning this workshop build.
+
+1. Flash the firmware and add the lock to Apple Home or another compatible
+   Matter controller with the setup code above. The example may also print
+   `SetupQRCode` and `Manual pairing code` on the serial log at boot. Select
+   Wi-Fi or Thread with the button before this step. If the log does not print
+   a code, see
+   [Setup code not printed on serial](#setup-code-not-printed-on-serial).
 2. Allow Apple Home to provision Home Key credentials.
 3. Present the iPhone or Apple Watch to the NFC reader.
 4. Confirm that the serial log reports a successful Aliro transaction and a
@@ -250,6 +276,28 @@ The diagnostic console can inspect capacity and user-to-credential references:
 matter esp dl status
 matter esp dl users
 ```
+
+### Setup code not printed on serial
+
+Open the monitor so the boot log is not missed. The USB-Serial-JTAG port
+disappears for a moment when the cable is replugged. `idf.py monitor` resets
+the chip when it opens. Inside a monitor that is already running, Ctrl+T then
+Ctrl+R resets the chip. Look for `SetupQRCode` and `Manual pairing code`.
+
+If those lines are missing and the log shows `vendorID=65521` (`0xFFF1`),
+`productID=32768` (`0x8000`), and `discriminator=3840`, the build is advertising
+the SDK test defaults in the table above. A matching advertisement looks like
+`Advertise commission parameter vendorID=65521 productID=32768 discriminator=3840/15 cm=1`,
+followed by `CHIPoBLE advertising started` and `Commissioning window opened`.
+`Aliro: Aliro Reader is not configured` before the first pairing is expected.
+Use the published test code. It was verified with Apple Home on 2026-12-14,
+including on a board that printed no setup code (boot log: ESP-IDF v5.5.3,
+compiled 2026-09-30, project `door_lock`). Accept the **uncertified accessory**
+prompt.
+
+A production or installed lock needs unique factory data from the esp-matter
+mfg tool, not this shared test code. Home Assistant's Matter Server add-on
+needs the test-net DCL option enabled before it will accept this test DAC.
 
 ### Android home key (Google Home and Google Wallet)
 
@@ -314,8 +362,10 @@ erase the fabric, the network, and provisioned Aliro credential state, and
 they restore Thread. **Eight consecutive clicks switch Thread and Wi-Fi only
 while the reader has no commissioned Matter fabric.**
 
-Keep the Matter onboarding payload, any Google Home passcode, and any key out
-of this README, issues, and logs.
+Keep any device-unique Matter setup code, any Google Home passcode, and any
+key out of this README, issues, and logs. The fixed public test setup code for
+this educational version is the exception, and it is listed under
+[Commissioning and validation](#commissioning-and-validation).
 
 **First-time setup**, as published in
 [Google Wallet's residential-key help](https://support.google.com/wallet/answer/16759973):
@@ -340,9 +390,10 @@ The announcement also names **Home settings > Google Wallet key** as a way to
 add the key later. The help page stops at the **Google Wallet key** tap for
 that later path, so any screen after it is whatever the app shows at the time.
 
-Commission the reader with the Matter onboarding information the example
-prints. Google's Matter setup article, linked from the residential-key help,
-is
+Commission this educational version with the public test setup code under
+[Commissioning and validation](#commissioning-and-validation). The example may
+print that same code on the serial log at boot. Google's Matter setup article,
+linked from the residential-key help, is
 [Set up, manage, and control Matter-enabled devices with Google Home](https://support.google.com/googlehome/answer/13127223).
 Hold the back of the phone to the NFC reader. The serial log to expect has the
 same shape as the Apple Home steps above. Raw credential data stays unprinted.
@@ -522,8 +573,11 @@ a gombnak, a GPIO 20-at pedig az RGB LED-nek.
   Thread, konzol, panel és NFC konfigurációt tartalmazza.
 - A `SECURITY.md` a biztonsági határt és az éles használat korlátait írja le.
 
-Firmware-kép, flash dump, Matter fabric adat, PIN, privát kulcs, tartós
-Aliro-kulcs, hálózati cím és üzembe helyezett eszközállapot nincs a tárolóban.
+Firmware-kép, flash dump, Matter fabric adat, eszközönkénti setup kód,
+privát kulcs, tartós Aliro-kulcs, hálózati cím és üzembe helyezett
+eszközállapot nincs a tárolóban. Az egyetlen ide leírt setup kód a nyilvános
+Matter SDK tesztkód az oktatási és workshop buildhez, az
+[Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél.
 
 #### Előfeltételek és SDK-k telepítése
 
@@ -671,10 +725,31 @@ ezért az öt gombnyomásos művelet a nyolc gombnyomás felé vezető úton nem
 
 #### Üzembe helyezés és ellenőrzés
 
-1. Flash-eld a firmware-t, és a példa által kiírt Matter onboarding adatokkal
-   add hozzá a zárat az Apple Home-hoz vagy egy másik kompatibilis
-   Matter-kontrollerhez. A Wi-Fi-t vagy a Threadet a gombbal még e lépés előtt
-   válaszd ki.
+Ez az oktatási és workshop változat. Minden eszköz ugyanazt a rögzített,
+nyilvános Matter SDK teszt-setup kódot használja:
+
+| Mező | Érték |
+| --- | --- |
+| Kézi párosító kód | `3497-011-2332` (`34970112332`) |
+| QR payload | `MT:Y.K9042C00KA0648G00` |
+| Passcode | `20202021` |
+| Discriminator | `3840` |
+
+Ezek a nyilvános SDK teszt-onboarding alapértékei (vendor ID 65521 / `0xFFF1`,
+product ID 32768 / `0x8000`), teszt DAC-cal. Bemutatóra és fejlesztésre valók,
+éles vagy beszerelt zárhoz nem. A közzétételük szándékos. A következő változat
+eszközönként egyedi setup kódot fog futásidőben generálni. Az eszközönkénti
+kódok nincsenek ebben a tárolóban, és ide sincsenek leírva.
+
+Az Apple Home ennél a tesztazonosítónál **uncertified accessory**
+figyelmeztetést mutat. A workshop build üzembe helyezésekor ezt fogadd el.
+
+1. Flash-eld a firmware-t, és a fenti setup kóddal add hozzá a zárat az Apple
+   Home-hoz vagy egy másik kompatibilis Matter-kontrollerhez. A példa
+   bootoláskor kiírhatja a soros naplóba a `SetupQRCode` és a
+   `Manual pairing code` sorokat. A Wi-Fi-t vagy a Threadet a gombbal még e
+   lépés előtt válaszd ki. Ha a napló nem ír ki kódot, lásd
+   [A setup kód nem jelenik meg a soros naplóban](#a-setup-kód-nem-jelenik-meg-a-soros-naplóban).
 2. Engedd, hogy az Apple Home kiadja a Home Key credentialt.
 3. Tartsd az iPhone-t vagy az Apple Watchot az NFC-olvasóhoz.
 4. Ellenőrizd, hogy a soros napló sikeres Aliro-tranzakciót, valamint feloldott
@@ -697,6 +772,29 @@ tudja megnézni:
 matter esp dl status
 matter esp dl users
 ```
+
+##### A setup kód nem jelenik meg a soros naplóban
+
+A monitort úgy nyisd meg, hogy a bootkimenet meglegyen. A USB-Serial-JTAG port
+a kábel újradugásakor egy pillanatra eltűnik. Az `idf.py monitor` megnyitáskor
+újraindítja a chipet. A már futó monitorban a Ctrl+T, majd a Ctrl+R indít
+újraindítást. A `SetupQRCode` és a `Manual pairing code` sorokat keresd.
+
+Ha ezek a sorok hiányoznak, és a napló `vendorID=65521` (`0xFFF1`),
+`productID=32768` (`0x8000`) és `discriminator=3840` értékeket mutat, a build a
+fenti táblázat SDK-teszt alapértékeit hirdeti. Az ehhez illő naplósor így néz
+ki: `Advertise commission parameter vendorID=65521 productID=32768 discriminator=3840/15 cm=1`,
+utána `CHIPoBLE advertising started` és `Commissioning window opened`. Az első
+párosítás előtt az `Aliro: Aliro Reader is not configured` sor várható. A
+közzétett tesztkódot használd. Apple Home-mal 2026-12-14-én ellenőriztük, olyan
+eszközön is, amely nem írt ki setup kódot (boot napló: ESP-IDF v5.5.3,
+fordítva 2026-09-30, projekt: `door_lock`). Az **uncertified accessory**
+figyelmeztetést fogadd el.
+
+Éles vagy beszerelt zárhoz az esp-matter mfg tool egyedi gyári adata kell,
+nem ez a közös tesztkód. A Home Assistant Matter Server bővítményén a test-net
+DCL lehetőséget be kell kapcsolni, különben a bővítmény nem fogadja el ezt a
+teszt DAC-ot.
 
 ##### Android home key (Google Home és Google Wallet)
 
@@ -766,8 +864,11 @@ a hálózatot és az üzembe helyezett Aliro credential állapotot, és visszaá
 a Threadet. **Nyolc egymást követő gombnyomás csak akkor vált Thread és Wi-Fi
 között, ha az olvasónak nincs üzembe helyezett Matter fabricje.**
 
-A Matter onboarding adatot, a Google Home-ban létrehozott jelkódot és minden
-kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból.
+Az eszközönkénti Matter setup kódot, a Google Home-ban létrehozott jelkódot és
+minden kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból. A
+kivétel ennek az oktatási változatnak a rögzített, nyilvános teszt-setup kódja;
+az az
+[Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél van.
 
 **Első beállítás**, ahogy a
 [Google Wallet lakáskulcs-súgója](https://support.google.com/wallet/answer/16759973)
@@ -794,8 +895,11 @@ utat is megnevezi. A súgó ennél a későbbi útnál a **Google Wallet key**
 koppintásnál megáll, ezért az utána jövő képernyő az, amit az alkalmazás
 éppen mutat.
 
-Az olvasót a példa által kiírt Matter onboarding adatokkal kell üzembe helyezni.
-A Google Matter-telepítési cikke, amelyre a lakáskulcs-súgó hivatkozik:
+Ezt az oktatási változatot a nyilvános teszt-setup kóddal kell üzembe helyezni,
+az
+[Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél. A példa
+ugyanezt a kódot bootoláskor kiírhatja a soros naplóba. A Google
+Matter-telepítési cikke, amelyre a lakáskulcs-súgó hivatkozik:
 [Set up, manage, and control Matter-enabled devices with Google Home](https://support.google.com/googlehome/answer/13127223).
 Tartsd a telefon hátulját az NFC-olvasóhoz. A várt soros napló alakja megegyezik
 a fenti Apple Home lépésekével. A nyers credential adat továbbra sem kerül a naplóba.
