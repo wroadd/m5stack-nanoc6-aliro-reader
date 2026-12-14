@@ -57,30 +57,34 @@ keys.
 | --- | --- |
 | Hardware | [M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) + [M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) |
 | ESP-IDF | `v6.0.2` |
-| esp-matter | `59574f3fb62fddc690b4127fd3a4a43cfce4245e` |
-| connectedhomeip submodule | `539342f32d5f4dc93761c2f9325afe29270068f1` |
-| esp-aliro NFC component | `db6bc8ea93854b730b9163d2472dfa7bff86a280` |
-| esp_aliro_lib | `^1.2.0` |
+| esp-matter | `6b625c6c2f67a52b1930b0683f2219ac524f8764` |
+| connectedhomeip submodule | `99a81bd32986c5292b0b1c9245c8e247c2ad717d` |
+| esp-aliro NFC component | `befb9c585019322e97a831fedf47ace40b3d9e15` |
+| esp_aliro_lib | `1.4.0` (locked) |
 
 The reference build uses GPIO 2 for SDA, GPIO 1 for SCL, GPIO 9 for the button,
 and GPIO 20 for the RGB LED.
 
 ## Repository layout
 
-- `patches/0001-nanoc6-aliro-credential-attribution.patch` contains the
-  Aliro credential-attribution changes.
+- `patches/0001-nanoc6-aliro-credential-attribution.patch` logs the Matter user
+  and credential index taken from `esp_aliro_session_run_expedited`. The
+  upstream door-lock example matches that public key; this patch does not read
+  the library NVS cache.
 - `patches/0002-selectable-wifi-thread-mode.patch` adds the persistent
-  Wi-Fi/Thread selector, button gestures, boot indication, and the 4 MB
-  single-application partition layout required by the dual-transport build.
+  Wi-Fi/Thread selector, button gestures, the built-in setup code and the
+  optional random override, boot indication, and the 4 MB single-application
+  partition layout required by the dual-transport build.
 - `config/sdkconfig.defaults.nanoc6_aliro_nfc` contains the tested ESP32-C6,
   Wi-Fi, Thread, console, board, and NFC configuration.
 - `SECURITY.md` documents the security boundary and production caveats.
 
 No firmware image, flash dump, Matter fabric data, device-unique setup code,
 private key, persistent Aliro key, network address, or commissioned-device
-state is included. The only setup code written down here is the public Matter
-SDK test code for the educational and workshop build, under
-[Commissioning and validation](#commissioning-and-validation).
+state is included. The only setup code written down here is the built-in
+default for this firmware, under
+[Commissioning and validation](#commissioning-and-validation). A code generated
+on a device with three button clicks is not in this repository.
 
 ## Install the prerequisites and SDKs
 
@@ -132,7 +136,7 @@ cd ..
 
 git clone https://github.com/espressif/esp-matter.git
 cd esp-matter
-git checkout 59574f3fb62fddc690b4127fd3a4a43cfce4245e
+git checkout 6b625c6c2f67a52b1930b0683f2219ac524f8764
 git submodule update --init --recursive
 ./install.sh
 source ./export.sh
@@ -164,7 +168,40 @@ idf.py -p /dev/your-device-port flash monitor
 ```
 
 The ESP-IDF component manager downloads the declared Aliro and M5Stack NFC
-dependencies during configuration.
+dependencies during configuration. The second patch adds
+`examples/door_lock/dependencies.lock`, which pins `esp_aliro_lib` `1.4.0`,
+`m5nfc` `befb9c585019322e97a831fedf47ace40b3d9e15`, and the other components
+resolved for this build. Keep that lockfile so a clean rebuild uses the same
+versions.
+
+### Partition layout and reflash
+
+`partitions_nanoc6_dual_transport.csv` is one factory application on the 4 MB
+flash. It has no second OTA slot.
+
+| Name | Type | Offset | Size |
+| --- | --- | --- | --- |
+| `nvs` | data | `0x10000` | `0xC000` |
+| `factory` | app | `0x20000` | `0x3B0000` |
+
+A host build for `esp32c6` produced `door_lock.bin` of `0x212cf0` bytes
+(2,174,192). The factory partition is `0x3B0000` bytes, with `0x19d310` bytes
+(44%) free.
+
+`idf.py flash` writes the bootloader, the partition table at `0xC000`, and the
+application at `0x20000`. It leaves the `nvs` partition in place. An app-only
+reflash of offset `0x20000` therefore keeps Matter fabrics, door-lock records
+in CHIP KVS, the `aliro-config` network-mode value, and a random setup code
+stored in the `aliro-setup` namespace.
+
+This firmware does not read the `esp_aliro_lib` 1.2 `aliro_pkey` cache. Keys
+left there by the previous build are unused. Commission a device that ran that
+older firmware only after the five-click factory reset: connectedhomeip moved
+from `539342f32d5f4dc93761c2f9325afe29270068f1` to
+`99a81bd32986c5292b0b1c9245c8e247c2ad717d`, and loading the old KVS was not
+tested on hardware. Once this firmware is the one on the device, a later
+app-only reflash of the same partition layout does not itself require a factory
+reset.
 
 ## Select Wi-Fi or Thread before commissioning
 
@@ -178,48 +215,73 @@ seconds:
 - blue: Thread
 - cyan: Wi-Fi
 
-Use the NanoC6 button before adding the reader to a Matter fabric:
+## Button
 
-- one click: toggle the example lock state, as in the upstream door-lock sample
-- **five consecutive clicks:** perform a full Matter factory reset, erase
-  fabric, network, and provisioned Aliro credential state, and restore Thread
-  as the default transport
-- **eight consecutive clicks:** toggle Thread/Wi-Fi, show the newly selected
-  color, and reboot into that mode
+BtnA is the NanoC6 button on GPIO 9. The firmware configures it as BSP button
+1, active-low.
 
-The eight-click selector is accepted **only while the device has no
-commissioned Matter fabric**. If it is already paired, first use the five-click
-factory reset, then use eight clicks to select the other transport. Multi-click
-actions run only after the click sequence has ended, so the five-click action
-does not fire on the way to eight clicks.
+Clicks belong to one gesture when each press follows the previous release
+within 180 ms. That window is `CONFIG_BUTTON_SHORT_PRESS_TIME_MS`, the default
+of `espressif/button` 4.2.3. This project does not change it. The action runs
+after the button is released and 180 ms pass with no further click. Only the
+finished count runs, so five clicks does not also toggle the lock or generate a
+setup code. Two, four, six, seven, and nine or more clicks do nothing.
+
+A press held for 1500 ms (`CONFIG_BUTTON_LONG_PRESS_TIME_MS`) is a long press.
+The firmware registers no long-press callback, so a long press while the
+application is running does nothing. GPIO 9 is the ESP32-C6 ROM download
+strap. Holding BtnA through reset enters the serial download mode, so a long
+press is not used as a gesture.
+
+| Clicks | When it runs | What the firmware does |
+| --- | --- | --- |
+| 1 | After Matter has started, whether or not a fabric is commissioned | Toggle the lock. A locked or locking bolt unlocks. An unlocked or unlocking bolt locks. |
+| 3 | After Matter has started, and only while no fabric is commissioned | Generate a random setup passcode and discriminator. Store them, with the salt, iteration count, and SPAKE2+ verifier, in NVS namespace `aliro-setup`. Print the new QR payload and manual code, blink magenta three times, then reboot. The next uncommissioned boot prints that code again. Ignored when a fabric is present. |
+| 5 | After Matter has started, whether or not a fabric is commissioned | Factory reset. Save Thread as the network mode, erase `aliro-setup`, then erase Matter fabrics, network credentials, and provisioned Aliro state, and reboot. The next boot uses the built-in setup code `2386-552-9312` (`MT:Y.K90QP826DXUH5L010`). If saving Thread or erasing `aliro-setup` fails, the reset stops and the fabrics stay. |
+| 8 | After Matter has started, and only while no fabric is commissioned | Switch Thread and Wi-Fi. Show the new color (blue for Thread, cyan for Wi-Fi) and reboot after about 1.2 seconds. Ignored when a fabric is present. The setup code is unchanged. |
+| Long press | Not a gesture | No application action. Holding BtnA through reset enters the ROM serial download mode. |
+
+Three clicks and eight clicks need the five-click factory reset first when the
+reader is already paired. The random code is optional. It stays in
+`aliro-setup`, and the serial log prints the active code only while the device
+is uncommissioned.
 
 ## Commissioning and validation
 
-This is the educational and workshop version. Every device uses the same fixed,
-public Matter SDK test setup code:
+Until someone asks for a random code, every device uses the same built-in
+setup code. It is a Kconfig default (`CONFIG_APP_SETUP_PASSCODE` and
+`CONFIG_APP_SETUP_DISCRIMINATOR`), and it is not the Matter SDK test pair
+(`20202021` / `3840`).
 
-| Field | Value |
+| Field | Built-in default |
 | --- | --- |
-| Manual pairing code | `3497-011-2332` (`34970112332`) |
-| QR payload | `MT:Y.K9042C00KA0648G00` |
-| Passcode | `20202021` |
-| Discriminator | `3840` |
+| Manual pairing code | `2386-552-9312` (`23865529312`) |
+| QR payload | `MT:Y.K90QP826DXUH5L010` |
+| Passcode | `48027391` |
+| Discriminator | `2718` |
 
-These are the public SDK test onboarding defaults (vendor ID 65521 / `0xFFF1`,
-product ID 32768 / `0x8000`) together with a test DAC. They are for demos and
-development only, never for a production or installed lock. Publishing them is
-intentional. The next version will generate a unique setup code on each device
-at runtime. Those device-unique codes are not stored in this repository and are
-not written down here.
+The QR payload is the one this firmware prints: vendor ID 65521 / `0xFFF1`,
+product ID 32768 / `0x8000`, standard commissioning flow, and both BLE and
+on-network discovery. The manual code carries only the passcode and the upper
+4 bits of the discriminator. Changing either Kconfig value requires a new
+payload. The attestation certificate is still the test DAC.
+
+These values are for demos and development only, never for a production or
+installed lock. Publishing the built-in default is intentional. A code created
+with three clicks is not written down here.
 
 Apple Home shows an **uncertified accessory** prompt for this test identity.
-Accept that prompt when commissioning this workshop build.
+Accept that prompt when commissioning this build. Home Assistant's Matter
+Server add-on needs the test-net DCL option enabled before it will accept the
+test DAC.
+
+While the device is uncommissioned, every boot prints `SetupQRCode` and
+`Manual pairing code` for the active code. After commissioning, the log does
+not print it.
 
 1. Flash the firmware and add the lock to Apple Home or another compatible
-   Matter controller with the setup code above. The example may also print
-   `SetupQRCode` and `Manual pairing code` on the serial log at boot. Select
-   Wi-Fi or Thread with the button before this step. If the log does not print
-   a code, see
+   Matter controller with the active setup code. Select Wi-Fi or Thread with
+   the button before this step. If the log does not print a code, see
    [Setup code not printed on serial](#setup-code-not-printed-on-serial).
 2. Allow Apple Home to provision Home Key credentials.
 3. Present the iPhone or Apple Watch to the NFC reader.
@@ -250,20 +312,35 @@ disappears for a moment when the cable is replugged. `idf.py monitor` resets
 the chip when it opens. Inside a monitor that is already running, Ctrl+T then
 Ctrl+R resets the chip. Look for `SetupQRCode` and `Manual pairing code`.
 
-If those lines are missing and the log shows `vendorID=65521` (`0xFFF1`),
-`productID=32768` (`0x8000`), and `discriminator=3840`, the build is advertising
-the SDK test defaults in the table above. A matching advertisement looks like
-`Advertise commission parameter vendorID=65521 productID=32768 discriminator=3840/15 cm=1`,
+On this firmware, an uncommissioned boot that is still on the built-in code
+advertises `discriminator=2718`. A matching line looks like
+`Advertise commission parameter vendorID=65521 productID=32768 discriminator=2718/10 cm=1`,
 followed by `CHIPoBLE advertising started` and `Commissioning window opened`.
-`Aliro: Aliro Reader is not configured` before the first pairing is expected.
-Use the published test code. It was verified with Apple Home on 2026-12-14,
-including on a board that printed no setup code (boot log: ESP-IDF v5.5.3,
-compiled 2026-09-30, project `door_lock`). Accept the **uncertified accessory**
-prompt.
+`/10` is the short discriminator `2718 >> 8`. `Aliro: Aliro Reader is not configured`
+before the first pairing is expected. Use the table above, or the code printed
+on serial if three clicks has stored a random one. Do not copy a random code
+into this README.
+
+`discriminator=3840` means the board is still running the earlier educational
+firmware, which uses the public SDK test code:
+
+| Field | Earlier educational firmware |
+| --- | --- |
+| Manual pairing code | `3497-011-2332` (`34970112332`) |
+| QR payload | `MT:Y.K9042C00KA0648G00` |
+| Passcode | `20202021` |
+| Discriminator | `3840` |
+
+That code was verified with Apple Home on 2026-12-14, including on a board
+that printed no setup code (boot log: ESP-IDF v5.5.3, compiled 2026-09-30,
+project `door_lock`). Accept the **uncertified accessory** prompt.
+
+An app-only reflash of offset `0x20000` leaves `aliro-setup` in place, so a
+random code survives. Five clicks erases that namespace and the next boot
+prints the built-in code again. `idf.py erase-flash` wipes it as well.
 
 A production or installed lock needs unique factory data from the esp-matter
-mfg tool, not this shared test code. Home Assistant's Matter Server add-on
-needs the test-net DCL option enabled before it will accept this test DAC.
+mfg tool, not this shared built-in code.
 
 ### Android home key (Google Home and Google Wallet)
 
@@ -279,7 +356,7 @@ user device is the phone or wearable that holds the access credential. The CSA
 [Aliro FAQ](https://csa-iot.org/all-solutions/aliro/aliro-faq/) treats Aliro and
 Matter as complementary standards: Aliro is the phone-as-key transaction at the
 opening, and Matter is the command-and-control path. The
-[pinned esp-matter door-lock example](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+[pinned esp-matter door-lock example](https://github.com/espressif/esp-matter/blob/6b625c6c2f67a52b1930b0683f2219ac524f8764/examples/door_lock/README.md)
 documents only the Apple path: after commissioning, Apple Home adds a key to
 Apple Wallet by itself. The current [`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
 that door-lock README, and the Aliro SDK announcement describe no Android
@@ -324,13 +401,15 @@ Google Home can have one such key.
 If you are following Google's hub requirement, leave the reader on Thread.
 Thread is already the default after the first flash and after a factory reset.
 **Five consecutive button clicks perform a full Matter factory reset:** they
-erase the fabric, the network, and provisioned Aliro credential state, and
-they restore Thread. **Eight consecutive clicks switch Thread and Wi-Fi only
-while the reader has no commissioned Matter fabric.**
+erase the fabric, the network, provisioned Aliro credential state, and any
+random setup code, and they restore Thread and the built-in setup code.
+**Eight consecutive clicks switch Thread and Wi-Fi only while the reader has
+no commissioned Matter fabric.** The full list, including the 180 ms click
+window, is in the [button table](#button).
 
-Keep any device-unique Matter setup code, any Google Home passcode, and any
-key out of this README, issues, and logs. The fixed public test setup code for
-this educational version is the exception, and it is listed under
+Keep any random Matter setup code, any Google Home passcode, and any key out
+of this README, issues, and logs. The built-in default is the exception, and
+it is listed under
 [Commissioning and validation](#commissioning-and-validation).
 
 **First-time setup**, as published in
@@ -412,15 +491,15 @@ These points are unresolved for this reader:
 
 ## Attribution design
 
-The Aliro SDK stores the public access-credential key associated with a fast
-transaction in its NVS-backed persistent-key cache. After a successful
-transaction, the patch locates the most recently used cache entry, reads only
-its public key, and compares it in memory with the enabled Matter users'
-provisioned Aliro endpoint credentials. A successful match is attached to the
-Matter `LockOperation` event.
+`esp_aliro_session_run_expedited` returns the authenticated access-credential
+public key. The upstream door-lock example compares that key with the enabled
+Matter users' Aliro endpoint credentials and, on a match, passes the user index
+and credential index into `BoltLockManager::Unlock`. The state-change callback
+publishes them on the Matter `LockOperation` event. The local patch only adds
+the serial log lines for that result.
 
-This avoids exposing credential material in logs while making the event useful
-to a Matter controller or higher-level automation system.
+Raw credential bytes stay out of the log. The event remains useful to a Matter
+controller or a higher-level automation system.
 
 ## Important limitations
 
@@ -431,11 +510,13 @@ to a Matter controller or higher-level automation system.
   wired flash unless a different, sufficiently large flash layout is used.
 - Runtime switching is intentionally unsupported. The transport can only be
   changed while the reader is uncommissioned and takes effect after reboot.
-- The transport selector patches internal `esp-matter` startup and Network
-  Commissioning integration at the pinned commit. Revalidate it after any SDK
-  upgrade.
-- The attribution code currently relies on the internal NVS schema used by the
-  tested `esp_aliro_lib` version. Revalidate it after any SDK upgrade.
+- The transport selector patches `esp-matter` startup at the pinned commit so
+  only the selected radio stack is started. The Network Commissioning cluster
+  already selects its driver from the feature map. Revalidate both after any
+  SDK upgrade.
+- Attribution uses the `esp_aliro_lib` 1.4 session API
+  (`esp_aliro_session_run_expedited` and `esp_aliro_session_finish`). Revalidate
+  it after any SDK upgrade.
 - The upstream door-lock example simulates actuator movement. Add independently
   reviewed hardware, safety, and failure handling before controlling a real door.
 - Aliro controller behavior and credential layout may vary across ecosystems and
@@ -516,30 +597,34 @@ is kezeli.
 | --- | --- |
 | Hardver | [M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) + [M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) |
 | ESP-IDF | `v6.0.2` |
-| esp-matter | `59574f3fb62fddc690b4127fd3a4a43cfce4245e` |
-| connectedhomeip almodul | `539342f32d5f4dc93761c2f9325afe29270068f1` |
-| esp-aliro NFC-komponens | `db6bc8ea93854b730b9163d2472dfa7bff86a280` |
-| esp_aliro_lib | `^1.2.0` |
+| esp-matter | `6b625c6c2f67a52b1930b0683f2219ac524f8764` |
+| connectedhomeip almodul | `99a81bd32986c5292b0b1c9245c8e247c2ad717d` |
+| esp-aliro NFC-komponens | `befb9c585019322e97a831fedf47ace40b3d9e15` |
+| esp_aliro_lib | `1.4.0` (rögzítve) |
 
 A referencia-build a GPIO 2-t használja SDA-nak, a GPIO 1-et SCL-nek, a GPIO 9-et
 a gombnak, a GPIO 20-at pedig az RGB LED-nek.
 
 #### A tároló felépítése
 
-- A `patches/0001-nanoc6-aliro-credential-attribution.patch` az Aliro
-  credential-hozzárendelés módosításait tartalmazza.
+- A `patches/0001-nanoc6-aliro-credential-attribution.patch` a Matter-felhasználót
+  és a credential indexet naplózza az `esp_aliro_session_run_expedited` nyilvános
+  kulcsából. Az egyezést az upstream ajtózár-példa tárolója végzi; a patch nem
+  olvassa a könyvtár NVS-cache-ét.
 - A `patches/0002-selectable-wifi-thread-mode.patch` a tartós Wi-Fi/Thread
-  választót, a gombgesztusokat, a bootjelzést és a két transzporthoz szükséges
-  4 MB-os, egyetlen alkalmazáspartíciós kiosztást adja hozzá.
+  választót, a gombgesztusokat, a beépített setup kódot és a választható
+  véletlen kódot, a bootjelzést és a két transzporthoz szükséges 4 MB-os,
+  egyetlen alkalmazáspartíciós kiosztást adja hozzá.
 - A `config/sdkconfig.defaults.nanoc6_aliro_nfc` a tesztelt ESP32-C6, Wi-Fi,
   Thread, konzol, panel és NFC konfigurációt tartalmazza.
 - A `SECURITY.md` a biztonsági határt és az éles használat korlátait írja le.
 
 Firmware-kép, flash dump, Matter fabric adat, eszközönkénti setup kód,
 privát kulcs, tartós Aliro-kulcs, hálózati cím és üzembe helyezett
-eszközállapot nincs a tárolóban. Az egyetlen ide leírt setup kód a nyilvános
-Matter SDK tesztkód az oktatási és workshop buildhez, az
-[Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél.
+eszközállapot nincs a tárolóban. Az egyetlen ide leírt setup kód ennek a
+firmware-nek a beépített alapértéke, az
+[Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél. A három
+gombnyomással az eszközön generált kód nincs ebben a tárolóban.
 
 #### Előfeltételek és SDK-k telepítése
 
@@ -592,7 +677,7 @@ cd ..
 
 git clone https://github.com/espressif/esp-matter.git
 cd esp-matter
-git checkout 59574f3fb62fddc690b4127fd3a4a43cfce4245e
+git checkout 6b625c6c2f67a52b1930b0683f2219ac524f8764
 git submodule update --init --recursive
 ./install.sh
 source ./export.sh
@@ -624,7 +709,39 @@ idf.py -p /dev/your-device-port flash monitor
 ```
 
 Az ESP-IDF komponenskezelő a konfigurálás közben tölti le a deklarált Aliro- és
-M5Stack NFC-függőségeket.
+M5Stack NFC-függőségeket. A második patch létrehozza az
+`examples/door_lock/dependencies.lock` fájlt, amely rögzíti az `esp_aliro_lib`
+`1.4.0`-t, az `m5nfc` `befb9c585019322e97a831fedf47ace40b3d9e15` commitját és a
+buildhez feloldott többi komponenst. Hagyd meg a lockfájlt, hogy a tiszta
+újrafordítás ugyanezeket a verziókat használja.
+
+##### Partíciókiosztás és újraflash
+
+A `partitions_nanoc6_dual_transport.csv` egyetlen factory alkalmazás a 4 MB-os
+flashen. Nincs második OTA-slot.
+
+| Név | Típus | Offset | Méret |
+| --- | --- | --- | --- |
+| `nvs` | data | `0x10000` | `0xC000` |
+| `factory` | app | `0x20000` | `0x3B0000` |
+
+Az `esp32c6` gazdagép-build `door_lock.bin` mérete `0x212cf0` bájt (2 174 192).
+A factory partíció `0x3B0000` bájt, ebből `0x19d310` bájt (44%) szabad.
+
+Az `idf.py flash` a bootloadert, a `0xC000` című partíciós táblát és a
+`0x20000` című alkalmazást írja. Az `nvs` partíciót helyben hagyja. Ezért a
+csak a `0x20000` offsetű alkalmazás újraflashelése megőrzi a Matter fabricet, a
+CHIP KVS-ben lévő ajtózár-rekordokat, az `aliro-config` hálózatimód-értéket és
+az `aliro-setup` névtérben tárolt véletlen setup kódot.
+
+Ez a firmware nem olvassa az `esp_aliro_lib` 1.2 `aliro_pkey` cache-ét. A
+korábbi build ott maradt kulcsai felhasználatlanok. A régebbi firmware-rel
+üzembe helyezett eszközt csak az öt gombnyomásos gyári visszaállítás után
+helyezd üzembe újra: a connectedhomeip `539342f32d5f4dc93761c2f9325afe29270068f1`
+commitról `99a81bd32986c5292b0b1c9245c8e247c2ad717d` commitra váltott, és a régi
+KVS betöltését hardveren nem teszteltük. Ha már ez a firmware fut az eszközön,
+ugyanennek a partíciókiosztásnak a későbbi, csak alkalmazást érintő
+újraflashelése önmagában nem igényel gyári visszaállítást.
 
 #### Wi-Fi vagy Thread választása a commissioning előtt
 
@@ -638,48 +755,75 @@ transzportot:
 - kék: Thread
 - cián: Wi-Fi
 
-A NanoC6 gombja, mielőtt az olvasó Matter fabricbe kerül:
+#### Gomb
 
-- egy gombnyomás: a példa zárállapotának váltása, ahogy az upstream
-  ajtózár-mintában
-- **öt egymást követő gombnyomás:** teljes Matter gyári visszaállítás; törli a
-  fabricet, a hálózatot és az üzembe helyezett Aliro credential állapotot, és
-  a Threadet állítja vissza alapértelmezett transzportnak
-- **nyolc egymást követő gombnyomás:** Thread/Wi-Fi váltása, az újonnan
-  választott szín jelzése, majd újraindítás abba a módba
+A BtnA a NanoC6 gombja a GPIO 9-en. A firmware BSP 1-es gombként, aktív alacsony
+szinten konfigurálja.
 
-A nyolc gombnyomásos választó **csak addig fogadott, amíg az eszköznek nincs
-üzembe helyezett Matter fabricje**. Ha már párosítva van, először az öt
-gombnyomásos gyári visszaállítás kell, és csak utána a nyolc gombnyomás a másik
-transzporthoz. A több gombnyomásos műveletek a sorozat vége után futnak le,
-ezért az öt gombnyomásos művelet a nyolc gombnyomás felé vezető úton nem indul el.
+A kattintások egy gesztust alkotnak, ha minden nyomás az előző felengedést
+180 ms-on belül követi. Ez az ablak a `CONFIG_BUTTON_SHORT_PRESS_TIME_MS`, az
+`espressif/button` 4.2.3 alapértéke. Ez a projekt nem módosítja. A művelet
+akkor fut le, amikor a gomb fel van engedve, és 180 ms telik el újabb
+kattintás nélkül. Csak a kész számlálás fut le, ezért az öt kattintás nem váltja
+a zárat, és nem generál setup kódot. A kettő, a négy, a hat, a hét és a kilenc
+vagy több kattintás nem csinál semmit.
+
+Az 1500 ms-ig nyomva tartott gomb (`CONFIG_BUTTON_LONG_PRESS_TIME_MS`) hosszú
+nyomás. A firmware nem regisztrál hosszú nyomásos callbacket, ezért a futó
+alkalmazásban a hosszú nyomás nem csinál semmit. A GPIO 9 az ESP32-C6 ROM
+letöltési strapje. Ha a BtnA-t reset közben nyomva tartod, a chip soros
+letöltő módba lép, ezért a hosszú nyomás nem gesztus.
+
+| Kattintás | Mikor fut le | Mit csinál a firmware |
+| --- | --- | --- |
+| 1 | Miután a Matter elindult, fabriccel vagy anélkül | Zár váltása. A zárt vagy záródó retesz nyit. A nyitott vagy nyíló retesz zár. |
+| 3 | Miután a Matter elindult, és csak amíg nincs üzembe helyezett fabric | Véletlen setup passcode és discriminator generálása. Ezek, a só, az iterációszám és a SPAKE2+ verifier az `aliro-setup` NVS-névtérbe kerülnek. Kiírja az új QR payloadot és a kézi kódot, háromszor magenta színnel villan, majd újraindul. A következő, még üzembe nem helyezett boot ugyanezt a kódot írja ki. Ha van fabric, hatástalan. |
+| 5 | Miután a Matter elindult, fabriccel vagy anélkül | Gyári visszaállítás. A Threadet menti hálózati módnak, törli az `aliro-setup` névteret, majd törli a Matter fabricet, a hálózati credentialt és az üzembe helyezett Aliro-állapotot, és újraindul. A következő boot a beépített setup kódot használja: `2386-552-9312` (`MT:Y.K90QP826DXUH5L010`). Ha a Thread mentése vagy az `aliro-setup` törlése sikertelen, a visszaállítás megáll, és a fabric megmarad. |
+| 8 | Miután a Matter elindult, és csak amíg nincs üzembe helyezett fabric | Thread és Wi-Fi váltása. Megmutatja az új színt (kék: Thread, cián: Wi-Fi), és körülbelül 1,2 másodperc múlva újraindul. Ha van fabric, hatástalan. A setup kód nem változik. |
+| Hosszú nyomás | Nem gesztus | Az alkalmazás nem csinál semmit. A BtnA reset közbeni nyomva tartása ROM soros letöltő módba visz. |
+
+Ha az olvasó már párosítva van, a három és a nyolc kattintás előtt az öt
+kattintásos gyári visszaállítás kell. A véletlen kód választható. Az
+`aliro-setup` névtérben marad, és a soros napló az aktív kódot csak addig írja
+ki, amíg az eszköz nincs üzembe helyezve.
 
 #### Üzembe helyezés és ellenőrzés
 
-Ez az oktatási és workshop változat. Minden eszköz ugyanazt a rögzített,
-nyilvános Matter SDK teszt-setup kódot használja:
+Amíg valaki nem kér véletlen kódot, minden eszköz ugyanazt a beépített setup
+kódot használja. Ez Kconfig-alapérték (`CONFIG_APP_SETUP_PASSCODE` és
+`CONFIG_APP_SETUP_DISCRIMINATOR`), és nem a Matter SDK tesztpárja
+(`20202021` / `3840`).
 
-| Mező | Érték |
+| Mező | Beépített alapérték |
 | --- | --- |
-| Kézi párosító kód | `3497-011-2332` (`34970112332`) |
-| QR payload | `MT:Y.K9042C00KA0648G00` |
-| Passcode | `20202021` |
-| Discriminator | `3840` |
+| Kézi párosító kód | `2386-552-9312` (`23865529312`) |
+| QR payload | `MT:Y.K90QP826DXUH5L010` |
+| Passcode | `48027391` |
+| Discriminator | `2718` |
 
-Ezek a nyilvános SDK teszt-onboarding alapértékei (vendor ID 65521 / `0xFFF1`,
-product ID 32768 / `0x8000`), teszt DAC-cal. Bemutatóra és fejlesztésre valók,
-éles vagy beszerelt zárhoz nem. A közzétételük szándékos. A következő változat
-eszközönként egyedi setup kódot fog futásidőben generálni. Az eszközönkénti
-kódok nincsenek ebben a tárolóban, és ide sincsenek leírva.
+A QR payload az, amit ez a firmware kiír: vendor ID 65521 / `0xFFF1`, product
+ID 32768 / `0x8000`, standard commissioning flow, valamint BLE és on-network
+felfedezés együtt. A kézi kód csak a passcode-ot és a discriminator felső 4
+bitjét viszi. Bármelyik Kconfig-érték módosítása új payloadot igényel. Az
+igazoló tanúsítvány továbbra is a teszt DAC.
+
+Ezek az értékek bemutatóra és fejlesztésre valók, éles vagy beszerelt zárhoz
+nem. A beépített alapérték közzététele szándékos. A három gombnyomással
+létrehozott kód ide nincs leírva.
 
 Az Apple Home ennél a tesztazonosítónál **uncertified accessory**
-figyelmeztetést mutat. A workshop build üzembe helyezésekor ezt fogadd el.
+figyelmeztetést mutat. Ennek a buildnek az üzembe helyezésekor ezt fogadd el.
+A Home Assistant Matter Server bővítményén a test-net DCL lehetőséget be kell
+kapcsolni, különben a bővítmény nem fogadja el a teszt DAC-ot.
 
-1. Flash-eld a firmware-t, és a fenti setup kóddal add hozzá a zárat az Apple
-   Home-hoz vagy egy másik kompatibilis Matter-kontrollerhez. A példa
-   bootoláskor kiírhatja a soros naplóba a `SetupQRCode` és a
-   `Manual pairing code` sorokat. A Wi-Fi-t vagy a Threadet a gombbal még e
-   lépés előtt válaszd ki. Ha a napló nem ír ki kódot, lásd
+Amíg az eszköz nincs üzembe helyezve, minden boot kiírja az aktív kód
+`SetupQRCode` és `Manual pairing code` sorát. Üzembe helyezés után a napló
+nem írja ki.
+
+1. Flash-eld a firmware-t, és az aktív setup kóddal add hozzá a zárat az Apple
+   Home-hoz vagy egy másik kompatibilis Matter-kontrollerhez. A Wi-Fi-t vagy a
+   Threadet a gombbal még e lépés előtt válaszd ki. Ha a napló nem ír ki kódot,
+   lásd
    [A setup kód nem jelenik meg a soros naplóban](#a-setup-kód-nem-jelenik-meg-a-soros-naplóban).
 2. Engedd, hogy az Apple Home kiadja a Home Key credentialt.
 3. Tartsd az iPhone-t vagy az Apple Watchot az NFC-olvasóhoz.
@@ -711,21 +855,36 @@ a kábel újradugásakor egy pillanatra eltűnik. Az `idf.py monitor` megnyitás
 újraindítja a chipet. A már futó monitorban a Ctrl+T, majd a Ctrl+R indít
 újraindítást. A `SetupQRCode` és a `Manual pairing code` sorokat keresd.
 
-Ha ezek a sorok hiányoznak, és a napló `vendorID=65521` (`0xFFF1`),
-`productID=32768` (`0x8000`) és `discriminator=3840` értékeket mutat, a build a
-fenti táblázat SDK-teszt alapértékeit hirdeti. Az ehhez illő naplósor így néz
-ki: `Advertise commission parameter vendorID=65521 productID=32768 discriminator=3840/15 cm=1`,
-utána `CHIPoBLE advertising started` és `Commissioning window opened`. Az első
-párosítás előtt az `Aliro: Aliro Reader is not configured` sor várható. A
-közzétett tesztkódot használd. Apple Home-mal 2026-12-14-én ellenőriztük, olyan
-eszközön is, amely nem írt ki setup kódot (boot napló: ESP-IDF v5.5.3,
-fordítva 2026-09-30, projekt: `door_lock`). Az **uncertified accessory**
-figyelmeztetést fogadd el.
+Ezen a firmware-en a beépített kódon maradt, még üzembe nem helyezett boot
+`discriminator=2718` értéket hirdet. Az ehhez illő naplósor így néz ki:
+`Advertise commission parameter vendorID=65521 productID=32768 discriminator=2718/10 cm=1`,
+utána `CHIPoBLE advertising started` és `Commissioning window opened`. A `/10`
+a rövid discriminator, `2718 >> 8`. Az első párosítás előtt az
+`Aliro: Aliro Reader is not configured` sor várható. A fenti táblázatot használd,
+vagy a soros naplóban kiírt kódot, ha a három gombnyomás már véletlen kódot
+tárolt. Véletlen kódot ne másolj ebbe a README-be.
+
+A `discriminator=3840` azt jelenti, hogy a panel még a korábbi oktatási
+firmware-t futtatja, amely a nyilvános SDK tesztkódot használja:
+
+| Mező | Korábbi oktatási firmware |
+| --- | --- |
+| Kézi párosító kód | `3497-011-2332` (`34970112332`) |
+| QR payload | `MT:Y.K9042C00KA0648G00` |
+| Passcode | `20202021` |
+| Discriminator | `3840` |
+
+Ezt a kódot Apple Home-mal 2026-12-14-én ellenőriztük, olyan eszközön is, amely
+nem írt ki setup kódot (boot napló: ESP-IDF v5.5.3, fordítva 2026-09-30,
+projekt: `door_lock`). Az **uncertified accessory** figyelmeztetést fogadd el.
+
+A csak a `0x20000` offsetű alkalmazás újraflashelése helyben hagyja az
+`aliro-setup` névteret, ezért a véletlen kód megmarad. Az öt gombnyomás törli
+ezt a névteret, és a következő boot a beépített kódot írja ki. Az
+`idf.py erase-flash` is törli.
 
 Éles vagy beszerelt zárhoz az esp-matter mfg tool egyedi gyári adata kell,
-nem ez a közös tesztkód. A Home Assistant Matter Server bővítményén a test-net
-DCL lehetőséget be kell kapcsolni, különben a bővítmény nem fogadja el ezt a
-teszt DAC-ot.
+nem ez a közös beépített kód.
 
 ##### Android home key (Google Home és Google Wallet)
 
@@ -743,7 +902,7 @@ hozzáférési credentialt tartja. A CSA
 [Aliro GYIK](https://csa-iot.org/all-solutions/aliro/aliro-faq/) az Aliro-t és a
 Mattert egymást kiegészítő szabványként kezeli: az Aliro a nyílásnál zajló,
 telefont kulcsként használó tranzakció, a Matter pedig a vezérlési út. A
-[rögzített esp-matter ajtózár-példa](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+[rögzített esp-matter ajtózár-példa](https://github.com/espressif/esp-matter/blob/6b625c6c2f67a52b1930b0683f2219ac524f8764/examples/door_lock/README.md)
 csak az Apple-utat dokumentálja: commissioning után az Apple Home magától ad
 kulcsot az Apple Wallethez. A jelenlegi
 [`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
@@ -791,14 +950,15 @@ jelentkezve. A Google Home egy otthonához egy ilyen kulcs tartozhat.
 Ha a Google hubfeltételét követed, hagyd az olvasót Threaden. A Thread az első
 flash és a gyári visszaállítás után eleve az alapértelmezett. **Öt egymást
 követő gombnyomás teljes Matter gyári visszaállítást végez:** törli a fabricet,
-a hálózatot és az üzembe helyezett Aliro credential állapotot, és visszaállítja
-a Threadet. **Nyolc egymást követő gombnyomás csak akkor vált Thread és Wi-Fi
-között, ha az olvasónak nincs üzembe helyezett Matter fabricje.**
+a hálózatot, az üzembe helyezett Aliro credential állapotot és a véletlen setup
+kódot, és visszaállítja a Threadet meg a beépített setup kódot. **Nyolc egymást
+követő gombnyomás csak akkor vált Thread és Wi-Fi között, ha az olvasónak nincs
+üzembe helyezett Matter fabricje.** A teljes lista, a 180 ms-os kattintási
+ablakkal együtt, a [gombtáblázatban](#gomb) van.
 
-Az eszközönkénti Matter setup kódot, a Google Home-ban létrehozott jelkódot és
-minden kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból. A
-kivétel ennek az oktatási változatnak a rögzített, nyilvános teszt-setup kódja;
-az az
+A véletlen Matter setup kódot, a Google Home-ban létrehozott jelkódot és minden
+kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból. A kivétel a
+beépített alapérték; az az
 [Üzembe helyezés és ellenőrzés](#üzembe-helyezés-és-ellenőrzés) résznél van.
 
 **Első beállítás**, ahogy a
@@ -887,14 +1047,15 @@ Ezek a pontok ennél az olvasónál lezáratlanok:
 
 #### A hozzárendelés működése
 
-Az Aliro SDK a fast tranzakcióhoz tartozó nyilvános hozzáférési credential
-kulcsát az NVS-alapú persistent-key cache-ben tárolja. Sikeres tranzakció után
-a patch megkeresi a legutóbb használt cache-bejegyzést, csak a nyilvános
-kulcsát olvassa ki, és a memóriában összeveti az engedélyezett
-Matter-felhasználók üzembe helyezett Aliro endpoint credentialjeivel. A találat
-a Matter `LockOperation` eseményhez kapcsolódik.
+Az `esp_aliro_session_run_expedited` visszaadja a hitelesített hozzáférési
+credential nyilvános kulcsát. Az upstream ajtózár-példa ezt veti össze az
+engedélyezett Matter-felhasználók Aliro endpoint credentialjeivel, és találat
+esetén a felhasználóindexet és a credential indexet átadja a
+`BoltLockManager::Unlock` hívásnak. Az állapotváltás callbackje ezeket teszi a
+Matter `LockOperation` eseményre. A helyi patch csak ennek az eredménynek a
+soros naplósorait adja hozzá.
 
-A credential anyaga így kimarad a naplókból, az esemény pedig használható egy
+A nyers credential bájtok kimaradnak a naplóból. Az esemény használható egy
 Matter-kontroller vagy egy magasabb szintű automatizálás számára.
 
 #### Fontos korlátok
@@ -906,11 +1067,13 @@ Matter-kontroller vagy egy magasabb szintű automatizálás számára.
   igényel, hacsak nem használsz ettől eltérő, elég nagy flash-kiosztást.
 - Futás közbeni váltás szándékosan nincs. A transzport csak akkor váltható, ha
   az olvasó még nincs üzembe helyezve, és újraindítás után lép életbe.
-- A transzportválasztó a rögzített commiton az `esp-matter` belső indulását és
-  a Network Commissioning integrációt módosítja. SDK-frissítés után újra ellenőrizni
-  kell.
-- A hozzárendelő kód jelenleg a tesztelt `esp_aliro_lib` verzió belső
-  NVS-sémájára támaszkodik. SDK-frissítés után újra ellenőrizni kell.
+- A transzportválasztó a rögzített commiton az `esp-matter` indulását módosítja,
+  hogy csak a kiválasztott rádióstack induljon. A Network Commissioning cluster
+  a feature map alapján választ drivert. SDK-frissítés után mindkettőt újra
+  ellenőrizni kell.
+- A hozzárendelés az `esp_aliro_lib` 1.4 session API-ját használja
+  (`esp_aliro_session_run_expedited` és `esp_aliro_session_finish`).
+  SDK-frissítés után újra ellenőrizni kell.
 - Az upstream ajtózár-példa az aktuátor mozgását szimulálja. Valódi ajtó
   vezérlése előtt külön felülvizsgált hardver, biztonság és hibakezelés kell.
 - Az Aliro-kontroller viselkedése és a credential elrendezése ökoszisztémánként
