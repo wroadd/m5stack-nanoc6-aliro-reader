@@ -11,32 +11,43 @@ treated as a complete physical-access-control system.
 - The implementation reads only the public access-credential key needed for
   matching.
 - Raw credential keys, user PINs, Matter fabric data, and persistent transaction
-  secrets must never be logged. The workshop build's Matter setup code is the
-  public test value published in `README.md`; the serial console may print it
-  at boot.
+  secrets must never be logged. The built-in Matter setup code is the public
+  value published in `README.md`. A random code requested with three clicks is
+  not public: the serial console prints the active code only while the device
+  is uncommissioned.
 - Do not publish flash or NVS dumps from a commissioned device.
 - Use secure boot, flash encryption, protected provisioning, and an appropriate
   hardware threat model before production deployment.
 
 ## Setup codes
 
-This repository documents an educational and workshop build. Every device uses
-the same fixed, public Matter SDK test setup code, and `README.md` publishes it
-on purpose:
+This firmware keeps the test DAC (vendor ID 65521 / `0xFFF1`, product ID 32768 /
+`0x8000`). It is for demos and development only, never for a production or
+installed lock. Home Assistant's Matter Server add-on needs the test-net DCL
+option before it will accept that DAC. A production deployment needs unique
+factory data from the esp-matter mfg tool.
 
-- manual pairing code `3497-011-2332` (`34970112332`)
-- QR payload `MT:Y.K9042C00KA0648G00`
-- passcode `20202021`
-- discriminator `3840`
+The built-in setup code is a public workshop default, chosen so it is not the
+Matter SDK test pair (`20202021` / `3840`). `README.md` publishes it on purpose:
 
-These are publicly known test and development credentials with a test DAC
-(vendor ID 65521 / `0xFFF1`, product ID 32768 / `0x8000`). They are for demos
-and development only, never for a production or installed lock. A production
-deployment needs unique factory data from the esp-matter mfg tool.
+- manual pairing code `2386-552-9312` (`23865529312`)
+- QR payload `MT:Y.K90QP826DXUH5L010`
+- passcode `48027391`
+- discriminator `2718`
 
-The next version will generate a unique setup code per device at runtime.
-Those device-unique codes are not stored in this repository. Do not paste them
-into issues, commits, or documentation.
+Those values are `CONFIG_APP_SETUP_PASSCODE` and
+`CONFIG_APP_SETUP_DISCRIMINATOR`. Changing them requires a new QR payload.
+
+Three clicks while the device is uncommissioned stores a different random
+passcode, discriminator, salt, iteration count, and SPAKE2+ verifier in NVS.
+The passcode is stored because the QR payload cannot be rebuilt from the
+verifier. That code is not in this repository. Do not paste it into issues,
+commits, or documentation. Five clicks erases it and the next boot uses the
+built-in code again.
+
+The earlier educational firmware used the public SDK test code
+(`3497-011-2332`, `MT:Y.K9042C00KA0648G00`, passcode `20202021`, discriminator
+`3840`). This firmware does not. That older code is still not a secret.
 
 ## Version coupling
 
@@ -50,6 +61,6 @@ rejected-credential tests.
 ## Reporting a vulnerability
 
 Please use GitHub's private vulnerability reporting feature for this repository.
-Do not include real credentials, private keys, user PINs, device-unique setup
-codes, fabric identifiers, device addresses, or flash dumps in an issue. The
-public test setup code in `README.md` is not a secret.
+Do not include real credentials, private keys, user PINs, random setup codes,
+fabric identifiers, device addresses, or flash dumps in an issue. The built-in
+setup code in `README.md`, and the older SDK test code, are not secrets.

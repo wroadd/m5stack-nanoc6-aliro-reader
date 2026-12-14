@@ -277,11 +277,39 @@ index 0000000..f829165
 +manifest_hash: ba3d3ee4ef88c896e2d045a96eb71479709cbd855afe34d4c1b223daeaa6e2c6
 +target: esp32c6
 +version: 3.0.0
+diff --git a/examples/door_lock/main/Kconfig.projbuild b/examples/door_lock/main/Kconfig.projbuild
+index eaa3699..d27426f 100644
+--- a/examples/door_lock/main/Kconfig.projbuild
++++ b/examples/door_lock/main/Kconfig.projbuild
+@@ -30,4 +30,23 @@ menu "Example Configuration"
+         default 19 if IDF_TARGET_ESP32C6
+         default 10 if IDF_TARGET_ESP32H2
+ 
++    config APP_SETUP_PASSCODE
++        int "Built-in Matter setup passcode"
++        range 1 99999998
++        default 48027391
++        help
++            Passcode used when NVS has no per-device override. It must be a
++            valid Matter passcode and must not be the SDK test passcode
++            20202021. The README QR payload matches this default together
++            with APP_SETUP_DISCRIMINATOR; regenerate that payload if either
++            value changes.
++
++    config APP_SETUP_DISCRIMINATOR
++        int "Built-in Matter setup discriminator"
++        range 0 4095
++        default 2718
++        help
++            12-bit discriminator used with the built-in passcode. It must
++            not be the SDK test discriminator 3840.
++
+ endmenu
 diff --git a/examples/door_lock/main/app_driver.cpp b/examples/door_lock/main/app_driver.cpp
-index d212944..bf7655c 100644
+index d212944..2815831 100644
 --- a/examples/door_lock/main/app_driver.cpp
 +++ b/examples/door_lock/main/app_driver.cpp
-@@ -8,11 +8,17 @@
+@@ -8,11 +8,18 @@
  
  #include <driver/gpio.h>
  #include <esp_log.h>
@@ -295,20 +323,22 @@ index d212944..bf7655c 100644
  #include <app_priv.h>
  #include <bolt_lock_manager.h>
 +#include <network_mode.h>
++#include <onboarding.h>
 +#include <app/server/Server.h>
  #include <platform/PlatformManager.h>
  
  using namespace chip::app::Clusters;
-@@ -22,6 +28,8 @@ static const char *TAG = "app_driver";
+@@ -22,6 +29,9 @@ static const char *TAG = "app_driver";
  
  static button_handle_t s_button = nullptr;
  static led_indicator_handle_t s_status_led = nullptr;
++static button_event_args_t s_setup_code_clicks = { .multiple_clicks = { .clicks = 3 } };
 +static button_event_args_t s_factory_reset_clicks = { .multiple_clicks = { .clicks = 5 } };
 +static button_event_args_t s_network_mode_clicks = { .multiple_clicks = { .clicks = 8 } };
  
  static_assert(BSP_BUTTON_NUM <= 1, "The door lock supports at most one BSP button");
  static_assert(BSP_LED_NUM <= 1, "The door lock supports at most one BSP status LED");
-@@ -57,6 +65,67 @@ static void app_driver_button_toggle_cb([[maybe_unused]] void * button_handle, [
+@@ -57,6 +67,134 @@ static void app_driver_button_toggle_cb([[maybe_unused]] void * button_handle, [
      }
  }
  
@@ -319,10 +349,15 @@ index d212944..bf7655c 100644
 +        return;
 +    }
 +
-+    ESP_LOGW(TAG, "Five clicks: performing Matter factory reset and restoring Thread as the default mode");
++    ESP_LOGW(TAG, "Five clicks: factory reset, restoring the built-in setup code and Thread");
 +    esp_err_t err = app_network_mode_set(AppNetworkMode::kThread);
 +    if (err != ESP_OK) {
 +        ESP_LOGE(TAG, "Factory reset aborted because the default network mode could not be saved: %d", err);
++        return;
++    }
++    err = app_onboarding_clear();
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "Factory reset aborted because the setup-code override could not be erased: %d", err);
 +        return;
 +    }
 +    esp_matter::factory_reset();
@@ -365,6 +400,68 @@ index d212944..bf7655c 100644
 +    }
 +}
 +
++static void app_driver_setup_code_restart_task([[maybe_unused]] void * arg)
++{
++#if defined(CONFIG_BSP_LED_TYPE_RGB) || defined(CONFIG_BSP_LED_TYPE_RGB_CLASSIC)
++    static constexpr uint8_t kSetupLedLevel = 0x40;
++    for (int flash = 0; flash < 3; ++flash) {
++        if (s_status_led) {
++            led_indicator_set_rgb(s_status_led, SET_IRGB(0, kSetupLedLevel, 0, kSetupLedLevel));
++        }
++        vTaskDelay(pdMS_TO_TICKS(200));
++        if (s_status_led) {
++            led_indicator_set_rgb(s_status_led, SET_IRGB(0, 0, 0, 0));
++        }
++        vTaskDelay(pdMS_TO_TICKS(200));
++    }
++#else
++    for (int flash = 0; flash < 3; ++flash) {
++        if (s_status_led) {
++            led_indicator_set_on_off(s_status_led, true);
++        }
++        vTaskDelay(pdMS_TO_TICKS(200));
++        if (s_status_led) {
++            led_indicator_set_on_off(s_status_led, false);
++        }
++        vTaskDelay(pdMS_TO_TICKS(200));
++    }
++#endif
++    vTaskDelay(pdMS_TO_TICKS(400));
++    esp_restart();
++}
++
++static void app_driver_generate_setup_code([[maybe_unused]] intptr_t arg)
++{
++    if (!esp_matter::is_started()) {
++        ESP_LOGW(TAG, "Ignoring setup-code request before Matter startup has completed");
++        return;
++    }
++    if (chip::Server::GetInstance().GetFabricTable().FabricCount() != 0) {
++        ESP_LOGW(TAG, "A new setup code can only be generated before commissioning");
++        return;
++    }
++
++    esp_err_t err = app_onboarding_generate_random();
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "Failed to generate a setup code: %d", err);
++        return;
++    }
++    ESP_LOGI(TAG, "Three clicks: stored a new setup code; printing it, then rebooting");
++    app_onboarding_print();
++    if (xTaskCreate(app_driver_setup_code_restart_task, "setup-code-restart", 3072, nullptr, 5, nullptr) != pdPASS) {
++        ESP_LOGE(TAG, "Failed to create setup-code restart task");
++        esp_restart();
++    }
++}
++
++static void app_driver_button_setup_code_cb([[maybe_unused]] void * button_handle, [[maybe_unused]] void * usr_data)
++{
++    CHIP_ERROR err = PlatformMgr().ScheduleWork(app_driver_generate_setup_code);
++    if (err != CHIP_NO_ERROR) {
++        ESP_LOGE(TAG, "Failed to schedule setup-code generation: %" CHIP_ERROR_FORMAT, err.Format());
++    }
++}
++
 +static void app_driver_button_network_mode_cb([[maybe_unused]] void * button_handle, [[maybe_unused]] void * usr_data)
 +{
 +    CHIP_ERROR err = PlatformMgr().ScheduleWork(app_driver_toggle_network_mode);
@@ -376,12 +473,16 @@ index d212944..bf7655c 100644
  static esp_err_t app_driver_button_init()
  {
      if (BSP_BUTTON_NUM == 0) {
-@@ -70,7 +139,15 @@ static esp_err_t app_driver_button_init()
+@@ -70,7 +208,19 @@ static esp_err_t app_driver_button_init()
          return err;
      }
  
 -    err = iot_button_register_cb(s_button, BUTTON_PRESS_DOWN, nullptr, app_driver_button_toggle_cb, nullptr);
 +    err = iot_button_register_cb(s_button, BUTTON_SINGLE_CLICK, nullptr, app_driver_button_toggle_cb, nullptr);
++    if (err == ESP_OK) {
++        err = iot_button_register_cb(s_button, BUTTON_MULTIPLE_CLICK, &s_setup_code_clicks,
++                                     app_driver_button_setup_code_cb, nullptr);
++    }
 +    if (err == ESP_OK) {
 +        err = iot_button_register_cb(s_button, BUTTON_MULTIPLE_CLICK, &s_factory_reset_clicks,
 +                                     app_driver_button_factory_reset_cb, nullptr);
@@ -393,7 +494,7 @@ index d212944..bf7655c 100644
      if (err != ESP_OK) {
          app_driver_button_deinit();
      }
-@@ -137,6 +214,19 @@ static esp_err_t app_driver_status_led_init()
+@@ -137,6 +287,19 @@ static esp_err_t app_driver_status_led_init()
  }
  
  #if defined(CONFIG_BSP_LED_TYPE_RGB) || defined(CONFIG_BSP_LED_TYPE_RGB_CLASSIC)
@@ -413,7 +514,7 @@ index d212944..bf7655c 100644
  static esp_err_t app_driver_status_led_set(BoltLockManager::State state)
  {
      if (BSP_LED_NUM == 0) {
-@@ -162,6 +252,14 @@ static esp_err_t app_driver_status_led_set(BoltLockManager::State state)
+@@ -162,6 +325,14 @@ static esp_err_t app_driver_status_led_set(BoltLockManager::State state)
      return led_indicator_set_rgb(s_status_led, color);
  }
  #else
@@ -429,7 +530,7 @@ index d212944..bf7655c 100644
  {
      if (BSP_LED_NUM == 0) {
 diff --git a/examples/door_lock/main/app_main.cpp b/examples/door_lock/main/app_main.cpp
-index d13c211..90076e3 100644
+index d13c211..6f4b16f 100644
 --- a/examples/door_lock/main/app_main.cpp
 +++ b/examples/door_lock/main/app_main.cpp
 @@ -9,6 +9,9 @@
@@ -442,16 +543,21 @@ index d13c211..90076e3 100644
  #if CONFIG_PM_ENABLE
  #include <esp_pm.h>
  #endif
-@@ -20,6 +23,8 @@
+@@ -16,10 +19,13 @@
+ #include <esp_matter.h>
+ #include <esp_matter_console.h>
+ #include <esp_matter_ota.h>
++#include <esp_matter_providers.h>
+ 
  #include <common_macros.h>
  #include <app_priv.h>
  #include <door_lock_capabilities.h>
 +#include <network_mode.h>
-+#include <setup_payload/OnboardingCodesUtil.h>
++#include <onboarding.h>
  #include "door_lock_storage.h"
  #if CONFIG_ENABLE_CHIP_SHELL
  #include <door_lock_console.h>
-@@ -47,6 +52,7 @@ using namespace chip::app::Clusters;
+@@ -47,6 +53,7 @@ using namespace chip::app::Clusters;
  using namespace chip;
  
  constexpr auto k_timeout_seconds = 300;
@@ -459,12 +565,16 @@ index d13c211..90076e3 100644
  
  #if CONFIG_ENABLE_ENCRYPTED_OTA
  extern const char decryption_key_start[] asm("_binary_esp_image_encryption_key_pem_start");
-@@ -177,6 +183,17 @@ extern "C" void app_main()
+@@ -177,6 +184,21 @@ extern "C" void app_main()
      /* Initialize the ESP NVS layer */
      nvs_flash_init();
  
 +    err = app_network_mode_init();
 +    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to initialize network mode, err:%d", err));
++
++    err = app_onboarding_init();
++    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to initialize onboarding data, err:%d", err));
++    esp_matter::set_custom_commissionable_data_provider(app_onboarding_provider());
 +
 +    err = app_driver_init();
 +    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to initialize application driver, err:%d", err));
@@ -477,7 +587,7 @@ index d13c211..90076e3 100644
  #if CONFIG_PM_ENABLE
      esp_pm_config_t pm_config = {
          .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-@@ -190,6 +207,11 @@ extern "C" void app_main()
+@@ -190,6 +212,11 @@ extern "C" void app_main()
  
      /* Create a Matter node and add the mandatory Root Node device type on endpoint 0 */
      node::config_t node_config;
@@ -489,16 +599,17 @@ index d13c211..90076e3 100644
  
      // node handle can be used to add/modify other endpoints.
      node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
-@@ -253,8 +275,11 @@ extern "C" void app_main()
+@@ -253,8 +280,12 @@ extern "C" void app_main()
      err = esp_matter::start(app_event_cb);
      ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to start Matter, err:%d", err));
  
 -    err = app_driver_init();
 -    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to initialize application driver, err:%d", err));
-+    // Printed from the device's own commissioning payload. Do not copy it into the README or logs you publish.
-+    chip::RendezvousInformationFlags onboarding_flags(chip::RendezvousInformationFlag::kBLE);
-+    onboarding_flags.Set(chip::RendezvousInformationFlag::kOnNetwork);
-+    PrintOnboardingCodes(onboarding_flags);
++    if (chip::Server::GetInstance().GetFabricTable().FabricCount() == 0) {
++        app_onboarding_print();
++    } else {
++        ESP_LOGI(TAG, "Commissioned device; setup code is not printed");
++    }
 +
      err = app_driver_set_lock_state(BoltLockManager::State::kLockingCompleted);
      if (err != ESP_OK) {
@@ -687,6 +798,438 @@ index 0000000..80f2216
 +
 +/** Persist the other mode. The new value is used after reboot. */
 +esp_err_t app_network_mode_toggle();
+diff --git a/examples/door_lock/main/onboarding.cpp b/examples/door_lock/main/onboarding.cpp
+new file mode 100644
+index 0000000..e928ea0
+--- /dev/null
++++ b/examples/door_lock/main/onboarding.cpp
+@@ -0,0 +1,387 @@
++/*
++   This example code is in the Public Domain (or CC0 licensed, at your option.)
++
++   Unless required by applicable law or agreed to in writing, this
++   software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
++   CONDITIONS OF ANY KIND, either express or implied.
++*/
++
++#include <onboarding.h>
++
++#include <esp_log.h>
++#include <esp_random.h>
++#include <nvs.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <cstring>
++
++#include <crypto/CHIPCryptoPAL.h>
++#include <lib/support/CodeUtils.h>
++#include <setup_payload/OnboardingCodesUtil.h>
++#include <setup_payload/SetupPayload.h>
++
++#ifndef CONFIG_CUSTOM_COMMISSIONABLE_DATA_PROVIDER
++#error "Select Commissionable Data - Custom so the door lock serves its own setup code"
++#endif
++
++static const char *TAG = "onboarding";
++
++static constexpr char kNamespace[] = "aliro-setup";
++static constexpr char kRecordKey[] = "record";
++static constexpr uint32_t kRecordMagic = 0x314C5201;
++static constexpr uint32_t kIterationCount = chip::Crypto::kSpake2p_Min_PBKDF_Iterations;
++static constexpr size_t kSaltLength = chip::Crypto::kSpake2p_Min_PBKDF_Salt_Length;
++static constexpr uint32_t kSdkTestPasscode = 20202021;
++static constexpr uint16_t kSdkTestDiscriminator = 3840;
++
++// Public salt for the documented built-in code. A random override stores its own salt.
++static constexpr uint8_t kBuiltinSalt[kSaltLength] = {
++    'N', 'a', 'n', 'o', 'C', '6', '-', 'A', 'l', 'i', 'r', 'o', '-', 'v', '1', '!',
++};
++
++struct StoredSetup {
++    uint32_t magic;
++    uint32_t passcode;
++    uint16_t discriminator;
++    uint16_t salt_len;
++    uint32_t iterations;
++    uint8_t salt[kSaltLength];
++    uint8_t verifier[chip::Crypto::kSpake2p_VerifierSerialized_Length];
++};
++
++static bool is_acceptable_passcode(uint32_t passcode)
++{
++    return chip::PayloadContents::IsValidSetupPIN(passcode) && passcode != kSdkTestPasscode;
++}
++
++static bool is_acceptable_discriminator(uint16_t discriminator)
++{
++    return discriminator <= chip::kMaxDiscriminatorValue && discriminator != kSdkTestDiscriminator;
++}
++
++static int onboarding_entropy_source(void * /* data */, uint8_t *output, size_t length, size_t *output_length)
++{
++    esp_fill_random(output, length);
++    *output_length = length;
++    return 0;
++}
++
++static CHIP_ERROR ensure_entropy()
++{
++    static bool added = false;
++    if (added) {
++        return CHIP_NO_ERROR;
++    }
++    CHIP_ERROR err = chip::Crypto::add_entropy_source(onboarding_entropy_source, nullptr, 16);
++    if (err == CHIP_NO_ERROR) {
++        added = true;
++    }
++    return err;
++}
++
++struct VerifierJob {
++    uint32_t passcode;
++    uint32_t iterations;
++    const uint8_t *salt;
++    uint8_t *verifier_out;
++    CHIP_ERROR err;
++    TaskHandle_t waiter;
++};
++
++static void verifier_task(void *context)
++{
++    VerifierJob *job = static_cast<VerifierJob *>(context);
++    job->err = ensure_entropy();
++    if (job->err == CHIP_NO_ERROR) {
++        chip::Crypto::Spake2pVerifier verifier;
++        chip::ByteSpan salt(job->salt, kSaltLength);
++        job->err = verifier.Generate(job->iterations, salt, job->passcode);
++        if (job->err == CHIP_NO_ERROR) {
++            chip::MutableByteSpan serialized(job->verifier_out, chip::Crypto::kSpake2p_VerifierSerialized_Length);
++            job->err = verifier.Serialize(serialized);
++        }
++    }
++    xTaskNotifyGive(job->waiter);
++    vTaskDelete(nullptr);
++}
++
++static CHIP_ERROR generate_verifier(uint32_t passcode, uint32_t iterations, const uint8_t *salt, uint8_t *verifier_out)
++{
++    VerifierJob job = {};
++    job.passcode = passcode;
++    job.iterations = iterations;
++    job.salt = salt;
++    job.verifier_out = verifier_out;
++    job.err = CHIP_ERROR_INTERNAL;
++    job.waiter = xTaskGetCurrentTaskHandle();
++    if (xTaskCreate(verifier_task, "spake-gen", 12288, &job, uxTaskPriorityGet(nullptr), nullptr) != pdPASS) {
++        return CHIP_ERROR_NO_MEMORY;
++    }
++    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
++    return job.err;
++}
++
++class AppCommissionableDataProvider : public chip::DeviceLayer::CommissionableDataProvider {
++public:
++    CHIP_ERROR GetSetupDiscriminator(uint16_t &setupDiscriminator) override
++    {
++        setupDiscriminator = m_discriminator;
++        return CHIP_NO_ERROR;
++    }
++
++    CHIP_ERROR SetSetupDiscriminator(uint16_t /* setupDiscriminator */) override
++    {
++        return CHIP_ERROR_NOT_IMPLEMENTED;
++    }
++
++    CHIP_ERROR GetSpake2pIterationCount(uint32_t &iterationCount) override
++    {
++        iterationCount = m_iterations;
++        return CHIP_NO_ERROR;
++    }
++
++    CHIP_ERROR GetSpake2pSalt(chip::MutableByteSpan &saltBuf) override
++    {
++        VerifyOrReturnError(saltBuf.size() >= kSaltLength, CHIP_ERROR_BUFFER_TOO_SMALL);
++        memcpy(saltBuf.data(), m_salt, kSaltLength);
++        saltBuf.reduce_size(kSaltLength);
++        return CHIP_NO_ERROR;
++    }
++
++    CHIP_ERROR GetSpake2pVerifier(chip::MutableByteSpan &verifierBuf, size_t &verifierLen) override
++    {
++        verifierLen = sizeof(m_verifier);
++        VerifyOrReturnError(verifierBuf.size() >= verifierLen, CHIP_ERROR_BUFFER_TOO_SMALL);
++        memcpy(verifierBuf.data(), m_verifier, verifierLen);
++        verifierBuf.reduce_size(verifierLen);
++        return CHIP_NO_ERROR;
++    }
++
++    CHIP_ERROR GetSetupPasscode(uint32_t &setupPasscode) override
++    {
++        setupPasscode = m_passcode;
++        return CHIP_NO_ERROR;
++    }
++
++    CHIP_ERROR SetSetupPasscode(uint32_t /* setupPasscode */) override
++    {
++        return CHIP_ERROR_NOT_IMPLEMENTED;
++    }
++
++    void Install(uint32_t passcode, uint16_t discriminator, uint32_t iterations, const uint8_t *salt,
++                 const uint8_t *verifier, bool from_nvs)
++    {
++        m_passcode = passcode;
++        m_discriminator = discriminator;
++        m_iterations = iterations;
++        memcpy(m_salt, salt, kSaltLength);
++        memcpy(m_verifier, verifier, sizeof(m_verifier));
++        m_from_nvs = from_nvs;
++    }
++
++    bool UsesBuiltin() const { return !m_from_nvs; }
++
++private:
++    uint32_t m_passcode = 0;
++    uint16_t m_discriminator = 0;
++    uint32_t m_iterations = kIterationCount;
++    uint8_t m_salt[kSaltLength] = {};
++    uint8_t m_verifier[chip::Crypto::kSpake2p_VerifierSerialized_Length] = {};
++    bool m_from_nvs = false;
++};
++
++static AppCommissionableDataProvider s_provider;
++static bool s_ready = false;
++
++static bool record_is_valid(const StoredSetup &record)
++{
++    return record.magic == kRecordMagic && record.salt_len == kSaltLength &&
++           record.iterations >= chip::Crypto::kSpake2p_Min_PBKDF_Iterations &&
++           record.iterations <= chip::Crypto::kSpake2p_Max_PBKDF_Iterations &&
++           is_acceptable_passcode(record.passcode) && is_acceptable_discriminator(record.discriminator);
++}
++
++static esp_err_t install_material(uint32_t passcode, uint16_t discriminator, uint32_t iterations, const uint8_t *salt,
++                                  const uint8_t *verifier, bool from_nvs)
++{
++    if (!is_acceptable_passcode(passcode) || !is_acceptable_discriminator(discriminator)) {
++        return ESP_ERR_INVALID_ARG;
++    }
++    s_provider.Install(passcode, discriminator, iterations, salt, verifier, from_nvs);
++    s_ready = true;
++    return ESP_OK;
++}
++
++static esp_err_t install_generated(uint32_t passcode, uint16_t discriminator, uint32_t iterations, const uint8_t *salt,
++                                   bool from_nvs)
++{
++    uint8_t verifier[chip::Crypto::kSpake2p_VerifierSerialized_Length];
++    CHIP_ERROR err = generate_verifier(passcode, iterations, salt, verifier);
++    if (err != CHIP_NO_ERROR) {
++        ESP_LOGE(TAG, "SPAKE2+ verifier generation failed: %" CHIP_ERROR_FORMAT, err.Format());
++        return ESP_FAIL;
++    }
++    return install_material(passcode, discriminator, iterations, salt, verifier, from_nvs);
++}
++
++static esp_err_t read_record(StoredSetup &record, bool &present)
++{
++    present = false;
++    nvs_handle_t handle;
++    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
++    if (err == ESP_ERR_NVS_NOT_FOUND) {
++        return ESP_OK;
++    }
++    if (err != ESP_OK) {
++        return err;
++    }
++    size_t length = sizeof(record);
++    err = nvs_get_blob(handle, kRecordKey, &record, &length);
++    nvs_close(handle);
++    if (err == ESP_ERR_NVS_NOT_FOUND) {
++        return ESP_OK;
++    }
++    if (err != ESP_OK) {
++        return err;
++    }
++    present = length == sizeof(record);
++    return ESP_OK;
++}
++
++static esp_err_t write_record(uint32_t passcode, uint16_t discriminator, uint32_t iterations, const uint8_t *salt,
++                              const uint8_t *verifier)
++{
++    StoredSetup record = {};
++    record.magic = kRecordMagic;
++    record.passcode = passcode;
++    record.discriminator = discriminator;
++    record.salt_len = static_cast<uint16_t>(kSaltLength);
++    record.iterations = iterations;
++    memcpy(record.salt, salt, kSaltLength);
++    memcpy(record.verifier, verifier, sizeof(record.verifier));
++
++    nvs_handle_t handle;
++    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
++    if (err != ESP_OK) {
++        return err;
++    }
++    err = nvs_set_blob(handle, kRecordKey, &record, sizeof(record));
++    if (err == ESP_OK) {
++        err = nvs_commit(handle);
++    }
++    nvs_close(handle);
++    return err;
++}
++
++static uint32_t random_passcode()
++{
++    uint32_t passcode = 0;
++    do {
++        esp_fill_random(&passcode, sizeof(passcode));
++        passcode = (passcode % chip::kSetupPINCodeMaximumValue) + 1;
++    } while (!is_acceptable_passcode(passcode) || passcode == CONFIG_APP_SETUP_PASSCODE);
++    return passcode;
++}
++
++static uint16_t random_discriminator()
++{
++    uint16_t discriminator = 0;
++    do {
++        esp_fill_random(&discriminator, sizeof(discriminator));
++        discriminator = static_cast<uint16_t>(discriminator & chip::kMaxDiscriminatorValue);
++    } while (!is_acceptable_discriminator(discriminator) ||
++             discriminator == CONFIG_APP_SETUP_DISCRIMINATOR);
++    return discriminator;
++}
++
++esp_err_t app_onboarding_init()
++{
++    if (CONFIG_APP_SETUP_PASSCODE == kSdkTestPasscode || CONFIG_APP_SETUP_DISCRIMINATOR == kSdkTestDiscriminator ||
++            !chip::PayloadContents::IsValidSetupPIN(CONFIG_APP_SETUP_PASSCODE) ||
++            CONFIG_APP_SETUP_DISCRIMINATOR > chip::kMaxDiscriminatorValue) {
++        ESP_LOGE(TAG, "Built-in setup code is invalid or still the SDK test pair");
++        return ESP_ERR_INVALID_STATE;
++    }
++
++    StoredSetup record = {};
++    bool present = false;
++    esp_err_t err = read_record(record, present);
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "Failed to read the stored setup code: %d", err);
++        return err;
++    }
++    if (present && record_is_valid(record)) {
++        err = install_material(record.passcode, record.discriminator, record.iterations, record.salt, record.verifier, true);
++        if (err == ESP_OK) {
++            ESP_LOGI(TAG, "Using the setup code stored in NVS");
++        }
++        return err;
++    }
++    if (present) {
++        ESP_LOGW(TAG, "Stored setup record is invalid; using the built-in code");
++        esp_err_t clear_err = app_onboarding_clear();
++        if (clear_err != ESP_OK) {
++            ESP_LOGW(TAG, "Failed to erase the invalid setup record: %d", clear_err);
++        }
++    }
++
++    err = install_generated(CONFIG_APP_SETUP_PASSCODE, CONFIG_APP_SETUP_DISCRIMINATOR, kIterationCount, kBuiltinSalt, false);
++    if (err == ESP_OK) {
++        ESP_LOGI(TAG, "Using the built-in setup code");
++    }
++    return err;
++}
++
++chip::DeviceLayer::CommissionableDataProvider *app_onboarding_provider()
++{
++    return &s_provider;
++}
++
++bool app_onboarding_uses_builtin()
++{
++    return s_ready && s_provider.UsesBuiltin();
++}
++
++esp_err_t app_onboarding_generate_random()
++{
++    const uint32_t passcode = random_passcode();
++    const uint16_t discriminator = random_discriminator();
++    uint8_t salt[kSaltLength];
++    esp_fill_random(salt, sizeof(salt));
++
++    uint8_t verifier[chip::Crypto::kSpake2p_VerifierSerialized_Length];
++    CHIP_ERROR crypto_err = generate_verifier(passcode, kIterationCount, salt, verifier);
++    if (crypto_err != CHIP_NO_ERROR) {
++        ESP_LOGE(TAG, "SPAKE2+ verifier generation failed: %" CHIP_ERROR_FORMAT, crypto_err.Format());
++        return ESP_FAIL;
++    }
++    esp_err_t err = write_record(passcode, discriminator, kIterationCount, salt, verifier);
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "Failed to store the new setup code: %d", err);
++        return err;
++    }
++    return install_material(passcode, discriminator, kIterationCount, salt, verifier, true);
++}
++
++esp_err_t app_onboarding_clear()
++{
++    nvs_handle_t handle;
++    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
++    if (err != ESP_OK) {
++        return err;
++    }
++    err = nvs_erase_all(handle);
++    if (err == ESP_OK) {
++        err = nvs_commit(handle);
++    }
++    nvs_close(handle);
++    return err;
++}
++
++void app_onboarding_print()
++{
++    // Active code only. A random code must not be copied into the README or an issue.
++    chip::RendezvousInformationFlags flags(chip::RendezvousInformationFlag::kBLE);
++    flags.Set(chip::RendezvousInformationFlag::kOnNetwork);
++    PrintOnboardingCodes(flags);
++}
+diff --git a/examples/door_lock/main/onboarding.h b/examples/door_lock/main/onboarding.h
+new file mode 100644
+index 0000000..c766dfb
+--- /dev/null
++++ b/examples/door_lock/main/onboarding.h
+@@ -0,0 +1,33 @@
++/*
++   This example code is in the Public Domain (or CC0 licensed, at your option.)
++
++   Unless required by applicable law or agreed to in writing, this
++   software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
++   CONDITIONS OF ANY KIND, either express or implied.
++*/
++
++#pragma once
++
++#include <esp_err.h>
++#include <platform/CommissionableDataProvider.h>
++
++/** Load the NVS override, or prepare the built-in passcode and discriminator. */
++esp_err_t app_onboarding_init();
++
++chip::DeviceLayer::CommissionableDataProvider *app_onboarding_provider();
++
++/** True when the active code is the Kconfig default rather than an NVS override. */
++bool app_onboarding_uses_builtin();
++
++/**
++ * Replace the active code with a random passcode and discriminator and store
++ * the passcode, discriminator, salt, iteration count, and SPAKE2+ verifier.
++ * The passcode is kept because the QR payload cannot be rebuilt from the verifier.
++ */
++esp_err_t app_onboarding_generate_random();
++
++/** Forget a random override so the next boot uses the built-in code. */
++esp_err_t app_onboarding_clear();
++
++/** Print the QR payload and manual pairing code for the active code. */
++void app_onboarding_print();
 diff --git a/examples/door_lock/partitions_nanoc6_dual_transport.csv b/examples/door_lock/partitions_nanoc6_dual_transport.csv
 new file mode 100644
 index 0000000..aaf5035
