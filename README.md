@@ -57,18 +57,20 @@ keys.
 | --- | --- |
 | Hardware | [M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) + [M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) |
 | ESP-IDF | `v6.0.2` |
-| esp-matter | `59574f3fb62fddc690b4127fd3a4a43cfce4245e` |
-| connectedhomeip submodule | `539342f32d5f4dc93761c2f9325afe29270068f1` |
-| esp-aliro NFC component | `db6bc8ea93854b730b9163d2472dfa7bff86a280` |
-| esp_aliro_lib | `^1.2.0` |
+| esp-matter | `6b625c6c2f67a52b1930b0683f2219ac524f8764` |
+| connectedhomeip submodule | `99a81bd32986c5292b0b1c9245c8e247c2ad717d` |
+| esp-aliro NFC component | `befb9c585019322e97a831fedf47ace40b3d9e15` |
+| esp_aliro_lib | `1.4.0` (locked) |
 
 The reference build uses GPIO 2 for SDA, GPIO 1 for SCL, GPIO 9 for the button,
 and GPIO 20 for the RGB LED.
 
 ## Repository layout
 
-- `patches/0001-nanoc6-aliro-credential-attribution.patch` contains the
-  Aliro credential-attribution changes.
+- `patches/0001-nanoc6-aliro-credential-attribution.patch` logs the Matter user
+  and credential index taken from `esp_aliro_session_run_expedited`. The
+  upstream door-lock example matches that public key; this patch does not read
+  the library NVS cache.
 - `patches/0002-selectable-wifi-thread-mode.patch` adds the persistent
   Wi-Fi/Thread selector, button gestures, boot indication, and the 4 MB
   single-application partition layout required by the dual-transport build.
@@ -129,7 +131,7 @@ cd ..
 
 git clone https://github.com/espressif/esp-matter.git
 cd esp-matter
-git checkout 59574f3fb62fddc690b4127fd3a4a43cfce4245e
+git checkout 6b625c6c2f67a52b1930b0683f2219ac524f8764
 git submodule update --init --recursive
 ./install.sh
 source ./export.sh
@@ -161,7 +163,39 @@ idf.py -p /dev/your-device-port flash monitor
 ```
 
 The ESP-IDF component manager downloads the declared Aliro and M5Stack NFC
-dependencies during configuration.
+dependencies during configuration. The second patch adds
+`examples/door_lock/dependencies.lock`, which pins `esp_aliro_lib` `1.4.0`,
+`m5nfc` `befb9c585019322e97a831fedf47ace40b3d9e15`, and the other components
+resolved for this build. Keep that lockfile so a clean rebuild uses the same
+versions.
+
+### Partition layout and reflash
+
+`partitions_nanoc6_dual_transport.csv` is one factory application on the 4 MB
+flash. It has no second OTA slot.
+
+| Name | Type | Offset | Size |
+| --- | --- | --- | --- |
+| `nvs` | data | `0x10000` | `0xC000` |
+| `factory` | app | `0x20000` | `0x3B0000` |
+
+A host build for `esp32c6` produced `door_lock.bin` of `0x211d10` bytes
+(2,170,128). The factory partition is `0x3B0000` bytes, with `0x19e2f0` bytes
+(44%) free.
+
+`idf.py flash` writes the bootloader, the partition table at `0xC000`, and the
+application at `0x20000`. It leaves the `nvs` partition in place. An app-only
+reflash of offset `0x20000` therefore keeps Matter fabrics, door-lock records
+in CHIP KVS, and the `aliro-config` network-mode value.
+
+This firmware does not read the `esp_aliro_lib` 1.2 `aliro_pkey` cache. Keys
+left there by the previous build are unused. Commission a device that ran that
+older firmware only after the five-click factory reset: connectedhomeip moved
+from `539342f32d5f4dc93761c2f9325afe29270068f1` to
+`99a81bd32986c5292b0b1c9245c8e247c2ad717d`, and loading the old KVS was not
+tested on hardware. Once this firmware is the one on the device, a later
+app-only reflash of the same partition layout does not itself require a factory
+reset.
 
 ## Select Wi-Fi or Thread before commissioning
 
@@ -231,7 +265,7 @@ user device is the phone or wearable that holds the access credential. The CSA
 [Aliro FAQ](https://csa-iot.org/all-solutions/aliro/aliro-faq/) treats Aliro and
 Matter as complementary standards: Aliro is the phone-as-key transaction at the
 opening, and Matter is the command-and-control path. The
-[pinned esp-matter door-lock example](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+[pinned esp-matter door-lock example](https://github.com/espressif/esp-matter/blob/6b625c6c2f67a52b1930b0683f2219ac524f8764/examples/door_lock/README.md)
 documents only the Apple path: after commissioning, Apple Home adds a key to
 Apple Wallet by itself. The current [`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
 that door-lock README, and the Aliro SDK announcement describe no Android
@@ -361,15 +395,15 @@ These points are unresolved for this reader:
 
 ## Attribution design
 
-The Aliro SDK stores the public access-credential key associated with a fast
-transaction in its NVS-backed persistent-key cache. After a successful
-transaction, the patch locates the most recently used cache entry, reads only
-its public key, and compares it in memory with the enabled Matter users'
-provisioned Aliro endpoint credentials. A successful match is attached to the
-Matter `LockOperation` event.
+`esp_aliro_session_run_expedited` returns the authenticated access-credential
+public key. The upstream door-lock example compares that key with the enabled
+Matter users' Aliro endpoint credentials and, on a match, passes the user index
+and credential index into `BoltLockManager::Unlock`. The state-change callback
+publishes them on the Matter `LockOperation` event. The local patch only adds
+the serial log lines for that result.
 
-This avoids exposing credential material in logs while making the event useful
-to a Matter controller or higher-level automation system.
+Raw credential bytes stay out of the log. The event remains useful to a Matter
+controller or a higher-level automation system.
 
 ## Important limitations
 
@@ -380,11 +414,13 @@ to a Matter controller or higher-level automation system.
   wired flash unless a different, sufficiently large flash layout is used.
 - Runtime switching is intentionally unsupported. The transport can only be
   changed while the reader is uncommissioned and takes effect after reboot.
-- The transport selector patches internal `esp-matter` startup and Network
-  Commissioning integration at the pinned commit. Revalidate it after any SDK
-  upgrade.
-- The attribution code currently relies on the internal NVS schema used by the
-  tested `esp_aliro_lib` version. Revalidate it after any SDK upgrade.
+- The transport selector patches `esp-matter` startup at the pinned commit so
+  only the selected radio stack is started. The Network Commissioning cluster
+  already selects its driver from the feature map. Revalidate both after any
+  SDK upgrade.
+- Attribution uses the `esp_aliro_lib` 1.4 session API
+  (`esp_aliro_session_run_expedited` and `esp_aliro_session_finish`). Revalidate
+  it after any SDK upgrade.
 - The upstream door-lock example simulates actuator movement. Add independently
   reviewed hardware, safety, and failure handling before controlling a real door.
 - Aliro controller behavior and credential layout may vary across ecosystems and
@@ -465,18 +501,20 @@ is kezeli.
 | --- | --- |
 | Hardver | [M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) + [M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) |
 | ESP-IDF | `v6.0.2` |
-| esp-matter | `59574f3fb62fddc690b4127fd3a4a43cfce4245e` |
-| connectedhomeip almodul | `539342f32d5f4dc93761c2f9325afe29270068f1` |
-| esp-aliro NFC-komponens | `db6bc8ea93854b730b9163d2472dfa7bff86a280` |
-| esp_aliro_lib | `^1.2.0` |
+| esp-matter | `6b625c6c2f67a52b1930b0683f2219ac524f8764` |
+| connectedhomeip almodul | `99a81bd32986c5292b0b1c9245c8e247c2ad717d` |
+| esp-aliro NFC-komponens | `befb9c585019322e97a831fedf47ace40b3d9e15` |
+| esp_aliro_lib | `1.4.0` (rögzítve) |
 
 A referencia-build a GPIO 2-t használja SDA-nak, a GPIO 1-et SCL-nek, a GPIO 9-et
 a gombnak, a GPIO 20-at pedig az RGB LED-nek.
 
 #### A tároló felépítése
 
-- A `patches/0001-nanoc6-aliro-credential-attribution.patch` az Aliro
-  credential-hozzárendelés módosításait tartalmazza.
+- A `patches/0001-nanoc6-aliro-credential-attribution.patch` a Matter-felhasználót
+  és a credential indexet naplózza az `esp_aliro_session_run_expedited` nyilvános
+  kulcsából. Az egyezést az upstream ajtózár-példa tárolója végzi; a patch nem
+  olvassa a könyvtár NVS-cache-ét.
 - A `patches/0002-selectable-wifi-thread-mode.patch` a tartós Wi-Fi/Thread
   választót, a gombgesztusokat, a bootjelzést és a két transzporthoz szükséges
   4 MB-os, egyetlen alkalmazáspartíciós kiosztást adja hozzá.
@@ -538,7 +576,7 @@ cd ..
 
 git clone https://github.com/espressif/esp-matter.git
 cd esp-matter
-git checkout 59574f3fb62fddc690b4127fd3a4a43cfce4245e
+git checkout 6b625c6c2f67a52b1930b0683f2219ac524f8764
 git submodule update --init --recursive
 ./install.sh
 source ./export.sh
@@ -570,7 +608,38 @@ idf.py -p /dev/your-device-port flash monitor
 ```
 
 Az ESP-IDF komponenskezelő a konfigurálás közben tölti le a deklarált Aliro- és
-M5Stack NFC-függőségeket.
+M5Stack NFC-függőségeket. A második patch létrehozza az
+`examples/door_lock/dependencies.lock` fájlt, amely rögzíti az `esp_aliro_lib`
+`1.4.0`-t, az `m5nfc` `befb9c585019322e97a831fedf47ace40b3d9e15` commitját és a
+buildhez feloldott többi komponenst. Hagyd meg a lockfájlt, hogy a tiszta
+újrafordítás ugyanezeket a verziókat használja.
+
+##### Partíciókiosztás és újraflash
+
+A `partitions_nanoc6_dual_transport.csv` egyetlen factory alkalmazás a 4 MB-os
+flashen. Nincs második OTA-slot.
+
+| Név | Típus | Offset | Méret |
+| --- | --- | --- | --- |
+| `nvs` | data | `0x10000` | `0xC000` |
+| `factory` | app | `0x20000` | `0x3B0000` |
+
+Az `esp32c6` gazdagép-build `door_lock.bin` mérete `0x211d10` bájt (2 170 128).
+A factory partíció `0x3B0000` bájt, ebből `0x19e2f0` bájt (44%) szabad.
+
+Az `idf.py flash` a bootloadert, a `0xC000` című partíciós táblát és a
+`0x20000` című alkalmazást írja. Az `nvs` partíciót helyben hagyja. Ezért a
+csak a `0x20000` offsetű alkalmazás újraflashelése megőrzi a Matter fabricet, a
+CHIP KVS-ben lévő ajtózár-rekordokat és az `aliro-config` hálózatimód-értéket.
+
+Ez a firmware nem olvassa az `esp_aliro_lib` 1.2 `aliro_pkey` cache-ét. A
+korábbi build ott maradt kulcsai felhasználatlanok. A régebbi firmware-rel
+üzembe helyezett eszközt csak az öt gombnyomásos gyári visszaállítás után
+helyezd üzembe újra: a connectedhomeip `539342f32d5f4dc93761c2f9325afe29270068f1`
+commitról `99a81bd32986c5292b0b1c9245c8e247c2ad717d` commitra váltott, és a régi
+KVS betöltését hardveren nem teszteltük. Ha már ez a firmware fut az eszközön,
+ugyanennek a partíciókiosztásnak a későbbi, csak alkalmazást érintő
+újraflashelése önmagában nem igényel gyári visszaállítást.
 
 #### Wi-Fi vagy Thread választása a commissioning előtt
 
@@ -645,7 +714,7 @@ hozzáférési credentialt tartja. A CSA
 [Aliro GYIK](https://csa-iot.org/all-solutions/aliro/aliro-faq/) az Aliro-t és a
 Mattert egymást kiegészítő szabványként kezeli: az Aliro a nyílásnál zajló,
 telefont kulcsként használó tranzakció, a Matter pedig a vezérlési út. A
-[rögzített esp-matter ajtózár-példa](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+[rögzített esp-matter ajtózár-példa](https://github.com/espressif/esp-matter/blob/6b625c6c2f67a52b1930b0683f2219ac524f8764/examples/door_lock/README.md)
 csak az Apple-utat dokumentálja: commissioning után az Apple Home magától ad
 kulcsot az Apple Wallethez. A jelenlegi
 [`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
@@ -783,14 +852,15 @@ Ezek a pontok ennél az olvasónál lezáratlanok:
 
 #### A hozzárendelés működése
 
-Az Aliro SDK a fast tranzakcióhoz tartozó nyilvános hozzáférési credential
-kulcsát az NVS-alapú persistent-key cache-ben tárolja. Sikeres tranzakció után
-a patch megkeresi a legutóbb használt cache-bejegyzést, csak a nyilvános
-kulcsát olvassa ki, és a memóriában összeveti az engedélyezett
-Matter-felhasználók üzembe helyezett Aliro endpoint credentialjeivel. A találat
-a Matter `LockOperation` eseményhez kapcsolódik.
+Az `esp_aliro_session_run_expedited` visszaadja a hitelesített hozzáférési
+credential nyilvános kulcsát. Az upstream ajtózár-példa ezt veti össze az
+engedélyezett Matter-felhasználók Aliro endpoint credentialjeivel, és találat
+esetén a felhasználóindexet és a credential indexet átadja a
+`BoltLockManager::Unlock` hívásnak. Az állapotváltás callbackje ezeket teszi a
+Matter `LockOperation` eseményre. A helyi patch csak ennek az eredménynek a
+soros naplósorait adja hozzá.
 
-A credential anyaga így kimarad a naplókból, az esemény pedig használható egy
+A nyers credential bájtok kimaradnak a naplóból. Az esemény használható egy
 Matter-kontroller vagy egy magasabb szintű automatizálás számára.
 
 #### Fontos korlátok
@@ -802,11 +872,13 @@ Matter-kontroller vagy egy magasabb szintű automatizálás számára.
   igényel, hacsak nem használsz ettől eltérő, elég nagy flash-kiosztást.
 - Futás közbeni váltás szándékosan nincs. A transzport csak akkor váltható, ha
   az olvasó még nincs üzembe helyezve, és újraindítás után lép életbe.
-- A transzportválasztó a rögzített commiton az `esp-matter` belső indulását és
-  a Network Commissioning integrációt módosítja. SDK-frissítés után újra ellenőrizni
-  kell.
-- A hozzárendelő kód jelenleg a tesztelt `esp_aliro_lib` verzió belső
-  NVS-sémájára támaszkodik. SDK-frissítés után újra ellenőrizni kell.
+- A transzportválasztó a rögzített commiton az `esp-matter` indulását módosítja,
+  hogy csak a kiválasztott rádióstack induljon. A Network Commissioning cluster
+  a feature map alapján választ drivert. SDK-frissítés után mindkettőt újra
+  ellenőrizni kell.
+- A hozzárendelés az `esp_aliro_lib` 1.4 session API-ját használja
+  (`esp_aliro_session_run_expedited` és `esp_aliro_session_finish`).
+  SDK-frissítés után újra ellenőrizni kell.
 - Az upstream ajtózár-példa az aktuátor mozgását szimulálja. Valódi ajtó
   vezérlése előtt külön felülvizsgált hardver, biztonság és hibakezelés kell.
 - Az Aliro-kontroller viselkedése és a credential elrendezése ökoszisztémánként

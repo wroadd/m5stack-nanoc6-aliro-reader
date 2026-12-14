@@ -18,10 +18,12 @@ treated as a complete physical-access-control system.
 
 ## Version coupling
 
-Credential attribution uses the tested Aliro library's internal NVS namespace
-and key naming. Treat any `esp_aliro_lib` upgrade as a security-sensitive change:
-review the storage format, rebuild from clean sources, and repeat both successful
-and rejected-credential tests.
+Credential attribution uses the public key returned by
+`esp_aliro_session_run_expedited` and the door-lock example's own storage. It
+does not read `esp_aliro_lib` internal NVS keys. Treat any `esp_aliro_lib`
+upgrade as a security-sensitive change: review the session API, rebuild from
+the committed `dependencies.lock`, and repeat both successful and
+rejected-credential tests.
 
 ## Reporting a vulnerability
 
