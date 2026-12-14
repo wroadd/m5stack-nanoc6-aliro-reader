@@ -215,33 +215,36 @@ seconds:
 - blue: Thread
 - cyan: Wi-Fi
 
-Use the NanoC6 button before adding the reader to a Matter fabric:
+## Button
 
-- one click: toggle the example lock state, as in the upstream door-lock sample
-- **three consecutive clicks:** while the device is uncommissioned, generate a
-  new random setup code, store it, blink magenta three times, reboot, and print
-  the new code. Ignored after the device is commissioned
-- **five consecutive clicks:** perform a full Matter factory reset, erase
-  fabric, network, provisioned Aliro credential state, and any random setup
-  code, and restore Thread plus the built-in setup code
-- **eight consecutive clicks:** toggle Thread/Wi-Fi, show the newly selected
-  color, and reboot into that mode
+BtnA is the NanoC6 button on GPIO 9. The firmware configures it as BSP button
+1, active-low.
 
-Three clicks and eight clicks are accepted **only while the device has no
-commissioned Matter fabric**. If it is already paired, first use the five-click
-factory reset, then use three or eight clicks. Multi-click actions run only
-after the click sequence has ended, so three clicks does not fire on the way
-to five or eight.
+Clicks belong to one gesture when each press follows the previous release
+within 180 ms. That window is `CONFIG_BUTTON_SHORT_PRESS_TIME_MS`, the default
+of `espressif/button` 4.2.3. This project does not change it. The action runs
+after the button is released and 180 ms pass with no further click. Only the
+finished count runs, so five clicks does not also toggle the lock or generate a
+setup code. Two, four, six, seven, and nine or more clicks do nothing.
 
-Three clicks is the random-code gesture because GPIO 9 is the ROM download
-strap. Holding that button through reset enters the serial download mode, so a
-long press is the wrong gesture. Click counts 1, 5, and 8 are already used.
+A press held for 1500 ms (`CONFIG_BUTTON_LONG_PRESS_TIME_MS`) is a long press.
+The firmware registers no long-press callback, so a long press while the
+application is running does nothing. GPIO 9 is the ESP32-C6 ROM download
+strap. Holding BtnA through reset enters the serial download mode, so a long
+press is not used as a gesture.
 
-Five clicks returns to the built-in code. A reset device can then be
-commissioned from the table below. The random code is optional, for a device
-that should not keep sharing that default. It is stored only in the
-`aliro-setup` NVS namespace, and the serial log prints it only while the
-device is uncommissioned.
+| Clicks | When it runs | What the firmware does |
+| --- | --- | --- |
+| 1 | After Matter has started, whether or not a fabric is commissioned | Toggle the lock. A locked or locking bolt unlocks. An unlocked or unlocking bolt locks. |
+| 3 | After Matter has started, and only while no fabric is commissioned | Generate a random setup passcode and discriminator. Store them, with the salt, iteration count, and SPAKE2+ verifier, in NVS namespace `aliro-setup`. Print the new QR payload and manual code, blink magenta three times, then reboot. The next uncommissioned boot prints that code again. Ignored when a fabric is present. |
+| 5 | After Matter has started, whether or not a fabric is commissioned | Factory reset. Save Thread as the network mode, erase `aliro-setup`, then erase Matter fabrics, network credentials, and provisioned Aliro state, and reboot. The next boot uses the built-in setup code `2386-552-9312` (`MT:Y.K90QP826DXUH5L010`). If saving Thread or erasing `aliro-setup` fails, the reset stops and the fabrics stay. |
+| 8 | After Matter has started, and only while no fabric is commissioned | Switch Thread and Wi-Fi. Show the new color (blue for Thread, cyan for Wi-Fi) and reboot after about 1.2 seconds. Ignored when a fabric is present. The setup code is unchanged. |
+| Long press | Not a gesture | No application action. Holding BtnA through reset enters the ROM serial download mode. |
+
+Three clicks and eight clicks need the five-click factory reset first when the
+reader is already paired. The random code is optional. It stays in
+`aliro-setup`, and the serial log prints the active code only while the device
+is uncommissioned.
 
 ## Commissioning and validation
 
@@ -401,7 +404,8 @@ Thread is already the default after the first flash and after a factory reset.
 erase the fabric, the network, provisioned Aliro credential state, and any
 random setup code, and they restore Thread and the built-in setup code.
 **Eight consecutive clicks switch Thread and Wi-Fi only while the reader has
-no commissioned Matter fabric.**
+no commissioned Matter fabric.** The full list, including the 180 ms click
+window, is in the [button table](#button).
 
 Keep any random Matter setup code, any Google Home passcode, and any key out
 of this README, issues, and logs. The built-in default is the exception, and
@@ -751,34 +755,37 @@ transzportot:
 - kék: Thread
 - cián: Wi-Fi
 
-A NanoC6 gombja, mielőtt az olvasó Matter fabricbe kerül:
+#### Gomb
 
-- egy gombnyomás: a példa zárállapotának váltása, ahogy az upstream
-  ajtózár-mintában
-- **három egymást követő gombnyomás:** amíg az eszköz nincs üzembe helyezve,
-  új véletlen setup kódot generál, eltárolja, háromszor magenta színnel villan,
-  újraindul, és kiírja az új kódot. Üzembe helyezés után hatástalan
-- **öt egymást követő gombnyomás:** teljes Matter gyári visszaállítás; törli a
-  fabricet, a hálózatot, az üzembe helyezett Aliro credential állapotot és a
-  véletlen setup kódot, és a Threadet meg a beépített setup kódot állítja vissza
-- **nyolc egymást követő gombnyomás:** Thread/Wi-Fi váltása, az újonnan
-  választott szín jelzése, majd újraindítás abba a módba
+A BtnA a NanoC6 gombja a GPIO 9-en. A firmware BSP 1-es gombként, aktív alacsony
+szinten konfigurálja.
 
-A három és a nyolc gombnyomás **csak addig fogadott, amíg az eszköznek nincs
-üzembe helyezett Matter fabricje**. Ha már párosítva van, először az öt
-gombnyomásos gyári visszaállítás kell. A több gombnyomásos műveletek a sorozat
-vége után futnak le, ezért a három gombnyomás az öt vagy a nyolc felé vezető
-úton nem indul el.
+A kattintások egy gesztust alkotnak, ha minden nyomás az előző felengedést
+180 ms-on belül követi. Ez az ablak a `CONFIG_BUTTON_SHORT_PRESS_TIME_MS`, az
+`espressif/button` 4.2.3 alapértéke. Ez a projekt nem módosítja. A művelet
+akkor fut le, amikor a gomb fel van engedve, és 180 ms telik el újabb
+kattintás nélkül. Csak a kész számlálás fut le, ezért az öt kattintás nem váltja
+a zárat, és nem generál setup kódot. A kettő, a négy, a hat, a hét és a kilenc
+vagy több kattintás nem csinál semmit.
 
-A véletlen kód gesztusa a három gombnyomás, mert a GPIO 9 a ROM letöltési
-strap. Ha a gombot reset közben nyomva tartod, a chip soros letöltő módba lép,
-ezért a hosszú nyomás nem jó gesztus. Az 1, az 5 és a 8 gombnyomás már foglalt.
+Az 1500 ms-ig nyomva tartott gomb (`CONFIG_BUTTON_LONG_PRESS_TIME_MS`) hosszú
+nyomás. A firmware nem regisztrál hosszú nyomásos callbacket, ezért a futó
+alkalmazásban a hosszú nyomás nem csinál semmit. A GPIO 9 az ESP32-C6 ROM
+letöltési strapje. Ha a BtnA-t reset közben nyomva tartod, a chip soros
+letöltő módba lép, ezért a hosszú nyomás nem gesztus.
 
-Az öt gombnyomás a beépített kódra tér vissza. A visszaállított eszköz a lenti
-táblázatból újra üzembe helyezhető. A véletlen kód választható, arra az
-eszközre, amelyik ne ossza tovább ezt az alapértéket. Csak az `aliro-setup`
-NVS-névtérben tárolódik, és a soros napló csak addig írja ki, amíg az eszköz
-nincs üzembe helyezve.
+| Kattintás | Mikor fut le | Mit csinál a firmware |
+| --- | --- | --- |
+| 1 | Miután a Matter elindult, fabriccel vagy anélkül | Zár váltása. A zárt vagy záródó retesz nyit. A nyitott vagy nyíló retesz zár. |
+| 3 | Miután a Matter elindult, és csak amíg nincs üzembe helyezett fabric | Véletlen setup passcode és discriminator generálása. Ezek, a só, az iterációszám és a SPAKE2+ verifier az `aliro-setup` NVS-névtérbe kerülnek. Kiírja az új QR payloadot és a kézi kódot, háromszor magenta színnel villan, majd újraindul. A következő, még üzembe nem helyezett boot ugyanezt a kódot írja ki. Ha van fabric, hatástalan. |
+| 5 | Miután a Matter elindult, fabriccel vagy anélkül | Gyári visszaállítás. A Threadet menti hálózati módnak, törli az `aliro-setup` névteret, majd törli a Matter fabricet, a hálózati credentialt és az üzembe helyezett Aliro-állapotot, és újraindul. A következő boot a beépített setup kódot használja: `2386-552-9312` (`MT:Y.K90QP826DXUH5L010`). Ha a Thread mentése vagy az `aliro-setup` törlése sikertelen, a visszaállítás megáll, és a fabric megmarad. |
+| 8 | Miután a Matter elindult, és csak amíg nincs üzembe helyezett fabric | Thread és Wi-Fi váltása. Megmutatja az új színt (kék: Thread, cián: Wi-Fi), és körülbelül 1,2 másodperc múlva újraindul. Ha van fabric, hatástalan. A setup kód nem változik. |
+| Hosszú nyomás | Nem gesztus | Az alkalmazás nem csinál semmit. A BtnA reset közbeni nyomva tartása ROM soros letöltő módba visz. |
+
+Ha az olvasó már párosítva van, a három és a nyolc kattintás előtt az öt
+kattintásos gyári visszaállítás kell. A véletlen kód választható. Az
+`aliro-setup` névtérben marad, és a soros napló az aktív kódot csak addig írja
+ki, amíg az eszköz nincs üzembe helyezve.
 
 #### Üzembe helyezés és ellenőrzés
 
@@ -946,7 +953,8 @@ követő gombnyomás teljes Matter gyári visszaállítást végez:** törli a f
 a hálózatot, az üzembe helyezett Aliro credential állapotot és a véletlen setup
 kódot, és visszaállítja a Threadet meg a beépített setup kódot. **Nyolc egymást
 követő gombnyomás csak akkor vált Thread és Wi-Fi között, ha az olvasónak nincs
-üzembe helyezett Matter fabricje.**
+üzembe helyezett Matter fabricje.** A teljes lista, a 180 ms-os kattintási
+ablakkal együtt, a [gombtáblázatban](#gomb) van.
 
 A véletlen Matter setup kódot, a Google Home-ban létrehozott jelkódot és minden
 kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból. A kivétel a
