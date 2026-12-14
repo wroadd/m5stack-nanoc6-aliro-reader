@@ -47,8 +47,9 @@ based on the standard Matter device type.
   type, and credential index
 - Automatic relocking from the upstream example
 
-The tested credential was resolved as an Aliro evictable endpoint key. The
-implementation also handles non-evictable endpoint keys.
+The tested credential, issued as an Apple Home Key, was resolved as an Aliro
+evictable endpoint key. The implementation also handles non-evictable endpoint
+keys.
 
 ## Tested stack
 
@@ -177,17 +178,17 @@ seconds:
 Use the NanoC6 button before adding the reader to a Matter fabric:
 
 - one click: toggle the example lock state, as in the upstream door-lock sample
-- five consecutive clicks: perform a full Matter factory reset, erase fabric,
-  network, and provisioned Aliro credential state, and restore Thread as the
-  default transport
-- eight consecutive clicks: toggle Thread/Wi-Fi, show the newly selected color,
-  and reboot into that mode
+- **five consecutive clicks:** perform a full Matter factory reset, erase
+  fabric, network, and provisioned Aliro credential state, and restore Thread
+  as the default transport
+- **eight consecutive clicks:** toggle Thread/Wi-Fi, show the newly selected
+  color, and reboot into that mode
 
-The eight-click selector is accepted only while the device has no commissioned
-Matter fabric. If it is already paired, first use the five-click factory reset,
-then use eight clicks to select the other transport. Multi-click actions run
-only after the click sequence has ended, so the five-click action does not fire
-on the way to eight clicks.
+The eight-click selector is accepted **only while the device has no
+commissioned Matter fabric**. If it is already paired, first use the five-click
+factory reset, then use eight clicks to select the other transport. Multi-click
+actions run only after the click sequence has ended, so the five-click action
+does not fire on the way to eight clicks.
 
 ## Commissioning and validation
 
@@ -216,19 +217,147 @@ matter esp dl status
 matter esp dl users
 ```
 
-### Android and Samsung Wallet
+### Android home key (Google Home and Google Wallet)
 
-Aliro is platform-neutral at the reader protocol level. Samsung Wallet's
+This repository has no tool that generates an Aliro key. There is no Android
+app, script, or console command here that creates a reader key pair or a phone
+credential. The phone is the Aliro user device: it stores a credential that a
+Matter administrator has provisioned, and it presents that credential over NFC.
+
+Espressif's [Aliro SDK announcement](https://developer.espressif.com/blog/2026/07/espressif-aliro-solution/)
+describes the split. A Matter administrator writes the reader configuration
+with `SetAliroReaderConfig` and clears it with `ClearAliroReaderConfig`. The
+user device is the phone or wearable that holds the access credential. The CSA
+[Aliro FAQ](https://csa-iot.org/all-solutions/aliro/aliro-faq/) treats Aliro and
+Matter as complementary standards: Aliro is the phone-as-key transaction at the
+opening, and Matter is the command-and-control path. The
+[pinned esp-matter door-lock example](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+documents only the Apple path: after commissioning, Apple Home adds a key to
+Apple Wallet by itself. The current [`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
+that door-lock README, and the Aliro SDK announcement describe no Android
+key-generation command.
+
+On Android, the published residential flow is a digital home key in Google
+Wallet, issued from the Google Home app. That key is created inside Google's
+apps. Espressif's standalone
+[aliro_reader example](https://github.com/espressif/esp-aliro/tree/main/examples/aliro_reader)
+is a different setup: the Aliro SDK announcement says it uses a fixed key pair
+and group identifier, and that a production access point should be configured
+by an access manager through Matter or another application protocol. This
+firmware follows the Matter door-lock path.
+
+Google announced the flow on 11 November 2026. The
+[9 December 2026 Google Home release notes](https://support.google.com/googlehome/thread/480804171/google-home-release-notes-december-9th?hl=en)
+call it general availability, rolling out for supported Android phones and
+Aliro-compliant locks. The UI steps below are quoted from Google. This reader
+has not been validated with Google Home or Google Wallet.
+
+Google's [home-key announcement](https://support.google.com/googlehome/thread/477084054/introducing-home-keys-in-google-wallet-for-compatible-smart-locks-in-the-google-home-app?hl=en)
+states these requirements:
+
+- A Matter-certified smart lock that supports Aliro. The locks named for launch
+  are the Aqara U400, Schlage Sense Pro, and Nuki Keypad 2 NFC.
+- A Matter hub with a Thread border router. The hubs named there are Nest Hub
+  (2nd gen), Nest Hub Max, Nest Wifi Pro, and Google TV Streamer.
+- An NFC-enabled Android phone running Android 9 or later, with current Google
+  Home and Google Wallet apps.
+- Wear OS watches are outside the launch support listed in that announcement.
+  Ultra-wideband "Unlock on approach" requires Aliro UWB on both the phone and
+  the lock. This build's Aliro transport is NFC, through the ST25R3916.
+  Espressif's announcement lists Bluetooth LE and UWB as planned later
+  releases of the SDK.
+
+The home key is tied to the home in Google Home. Google says one key then
+works with each compatible Aliro lock in that home, a household member can add
+their own key to their own Wallet, and the same Google account receives the
+key on each compatible device where Google Wallet is signed in. One home in
+Google Home can have one such key.
+
+If you are following Google's hub requirement, leave the reader on Thread.
+Thread is already the default after the first flash and after a factory reset.
+**Five consecutive button clicks perform a full Matter factory reset:** they
+erase the fabric, the network, and provisioned Aliro credential state, and
+they restore Thread. **Eight consecutive clicks switch Thread and Wi-Fi only
+while the reader has no commissioned Matter fabric.**
+
+Keep the Matter onboarding payload, any Google Home passcode, and any key out
+of this README, issues, and logs.
+
+**First-time setup**, as published in
+[Google Wallet's residential-key help](https://support.google.com/wallet/answer/16759973):
+
+1. Follow the lock manufacturer's instructions and open Google Home when the
+   setup asks for it.
+2. If the lock is already in Google Home, open Home or device settings and
+   select **Google Wallet Key**.
+3. Select **Get Started**.
+4. Create a passcode.
+5. Tap **Next**, then **Add a key**, then **Next**.
+6. Tap **Add to Wallet**.
+
+**When the lock is already in Google Home**, the same page says:
+
+1. Open the Google Home app on the Android phone.
+2. Tap **Home**, then **All devices**, then the lock.
+3. Tap **Settings**.
+4. Tap **Google Wallet key**.
+
+The announcement also names **Home settings > Google Wallet key** as a way to
+add the key later. The help page stops at the **Google Wallet key** tap for
+that later path, so any screen after it is whatever the app shows at the time.
+
+Commission the reader with the Matter onboarding information the example
+prints. Google's Matter setup article, linked from the residential-key help,
+is
+[Set up, manage, and control Matter-enabled devices with Google Home](https://support.google.com/googlehome/answer/13127223).
+Hold the back of the phone to the NFC reader. The serial log to expect has the
+same shape as the Apple Home steps above. Raw credential data stays unprinted.
+
+Google's pages differ on the phone-unlock default. The residential-key help
+says to wake and unlock the phone, and points at a setting that allows use
+while the phone stays locked. The home-key FAQ says a tap works by default
+when the phone was unlocked within the last few hours, and that **Require
+device unlock** in Google Wallet changes it. Which default this reader sees is
+unverified.
+
+#### Samsung Wallet
+
+Samsung Wallet's
 [Digital Home Key](https://news.samsung.com/global/samsung-wallet-launches-digital-home-key-for-smart-door-locks)
-uses Aliro and can provide NFC tap-to-unlock on supported Samsung Galaxy devices.
-A compatible Matter lock is commissioned through SmartThings, after which the
-onboarding flow may offer adding a Digital Home Key to Samsung Wallet.
+(2 March 2026) also uses Aliro. Samsung says a compatible lock is set up in
+SmartThings over Matter, and that onboarding can add a Digital Home Key to
+Samsung Wallet. NFC tap is the mode that matches this reader. The lock partners
+named in that announcement are Aqara, Nuki, Schlage, and Xthings. Availability
+depends on Galaxy model, region, and those vendors' rollout.
 
-This repository has not yet been validated with Samsung Wallet. Availability may
-depend on the Galaxy model, region, SmartThings and Samsung Wallet rollout, and
-whether Samsung accepts the lock implementation. A generic NFC-enabled Android
-phone is not sufficient: it must hold an Aliro credential provisioned by a
-compatible wallet or access-management system.
+This repository has not been validated with Samsung Wallet. The phone has to
+hold an Aliro credential from a wallet or access system that accepts the
+reader. NFC on the handset, by itself, does not create that credential.
+
+#### Open items
+
+These points are unresolved for this reader:
+
+- Google Home and Google Wallet acceptance of this experimental Door Lock is
+  unverified. The launch list above names other locks.
+- Whether Google Home sends `SetAliroReaderConfig` and an Aliro endpoint
+  credential to this firmware is unverified.
+- Google's written requirements include a Thread border-router hub. This
+  firmware can also commission over Wi-Fi. Whether Wi-Fi mode still receives a
+  Wallet key is unverified.
+- Adding Google Home while the reader is already on an Apple fabric is
+  unverified. When a clean commission is required, five button clicks are the
+  full factory reset above, including provisioned Aliro credentials.
+- The passcode in Google's first-setup list is undefined in this repository.
+  Keep it private. Which Matter credential type it becomes on this firmware is
+  unverified.
+- The prompts after **Google Wallet key** on an already commissioned lock are
+  only partly published.
+- The phone-unlock default differs between Google's Wallet help and the Home
+  FAQ. Behavior on this reader is unverified.
+- Samsung Wallet, Wear OS, UWB unlock, and Bluetooth LE Aliro are outside what
+  this NFC build has demonstrated. The CSA Aliro FAQ lists NFC, Bluetooth LE,
+  and UWB as Aliro transports; this firmware's implemented transport is NFC.
 
 ## Attribution design
 
@@ -266,3 +395,425 @@ to a Matter controller or higher-level automation system.
 The original work in this repository is licensed under the MIT License. The patch
 targets Espressif's `esp-matter` door-lock example; upstream files and dependencies
 remain subject to their own licenses. See `NOTICE` for details.
+
+## Magyar fordítás
+
+Az alábbi szöveg a fenti README teljes magyar fordítása. A technikai
+kifejezések (Matter, Thread, Aliro, Home Key, NVS, flash, fabric, credential)
+az angol szakszóval szerepelnek, ahol az a szokásos. A kódblokkok, a parancsok
+és a Google Home felület feliratai változatlanok. Ha a két szöveg eltérne, az
+angol az irányadó.
+
+### M5Stack NanoC6 Aliro NFC-olvasó
+
+Kísérleti, Aliro-kompatibilis NFC-olvasó és Matter-es ajtózár-referencia az
+[M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) és az
+[M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) modulhoz.
+
+A projekt az Espressif `esp-matter` ajtózár-példáját igazítja a NanoC6-hoz.
+Matteren keresztül Apple Home Key credentialt helyez üzembe, és a sikeres Aliro
+NFC-nyitást a megfelelő Matter-felhasználóhoz és credentialhez rendeli.
+
+![M5Stack NanoC6 connected to the M5Stack Unit NFC](assets/hardware-stack.jpg)
+
+#### Miért ajtózárként azonosítja a Matter
+
+Ez a hardver NFC-s credential-olvasó. Záraktort nem tartalmaz.
+Szándékosan a Matter **Door Lock** eszköztípust (`0x000A`) hirdeti, mert a
+jelenlegi
+[Matter eszköztípus-lista](https://project-chip.github.io/connectedhomeip-doc/ids_and_codes/spec_device_types.html)
+nem definiál beléptető billentyűzet vagy credential-olvasó eszköztípust. A
+hasonló nevű Keypad Input cluster médiavezérlő gombokhoz készült, fizikai
+beléptetéshez nem.
+
+Az Aliro üzembe helyezése a Matter Door Lock cluster része. A projekt által
+használt szabványos felhasználó-, credential-, Aliro-olvasókonfiguráció- és
+`LockOperation`-adatok mind ott vannak definiálva. A Door Lock Controller
+eszköztípus más szerep: olyan kliens, amely egy másik zárat vezérel, és
+credentialt tároló olvasót nem helyettesít. A Door Lock és Aliro parancsok a
+CSA
+[Matter Application Cluster Specification](https://csa-iot.org/wp-content/uploads/2025/08/3-27350_matter-1-4-2-adopted-application-cluster-specification.pdf)
+dokumentumban vannak.
+
+Gyártóspecifikus, egyedi billentyűzet-típus saját kontroller-támogatást
+igényelne, és az Apple Home-hoz hasonló ökoszisztémákban kiesne a szabványos
+Aliro-üzembehelyezésből. A firmware ezért az interoperábilis Door Lock modellt
+tartja meg. A terméknév `M5Stack NanoC6 Aliro Reader`, a node label
+`Aliro NFC Reader`. A kontrollerek ettől még zárkezelőt rajzolhatnak, mert a
+megjelenítés a szabványos Matter eszköztípuson alapul.
+
+#### Ami működik
+
+- Matter commissioning (üzembe helyezés) tartós, commissioning előtti Thread-
+  vagy Wi-Fi-választással
+- Apple Home Key kiadása az Apple Home-on keresztül
+- Aliro NFC standard és fast tranzakció
+- M5Stack Unit NFC I2C-n, az ST25R3916 vezérlőjével
+- Matter-felhasználó és endpoint-credential megőrzése
+- Aliro credential hozzárendelése nyers kulcsok naplózása nélkül
+- Matter `LockOperation` esemény a feloldott `userIndex`szel, a credential
+  típusával és a credential indexével
+- Automatikus visszazárás az upstream példából
+
+A tesztelt credential Apple Home Key-ként került kiadásra, és Aliro evictable
+endpoint key-ként oldódott fel. Az implementáció a non-evictable endpoint key-t
+is kezeli.
+
+#### Tesztelt stack
+
+| Összetevő | Tesztelt verzió |
+| --- | --- |
+| Hardver | [M5Stack NanoC6](https://docs.m5stack.com/en/core/M5NanoC6) + [M5Stack Unit NFC](https://docs.m5stack.com/en/unit/Unit_NFC) |
+| ESP-IDF | `v6.0.2` |
+| esp-matter | `59574f3fb62fddc690b4127fd3a4a43cfce4245e` |
+| connectedhomeip almodul | `539342f32d5f4dc93761c2f9325afe29270068f1` |
+| esp-aliro NFC-komponens | `db6bc8ea93854b730b9163d2472dfa7bff86a280` |
+| esp_aliro_lib | `^1.2.0` |
+
+A referencia-build a GPIO 2-t használja SDA-nak, a GPIO 1-et SCL-nek, a GPIO 9-et
+a gombnak, a GPIO 20-at pedig az RGB LED-nek.
+
+#### A tároló felépítése
+
+- A `patches/0001-nanoc6-aliro-credential-attribution.patch` az Aliro
+  credential-hozzárendelés módosításait tartalmazza.
+- A `patches/0002-selectable-wifi-thread-mode.patch` a tartós Wi-Fi/Thread
+  választót, a gombgesztusokat, a bootjelzést és a két transzporthoz szükséges
+  4 MB-os, egyetlen alkalmazáspartíciós kiosztást adja hozzá.
+- A `config/sdkconfig.defaults.nanoc6_aliro_nfc` a tesztelt ESP32-C6, Wi-Fi,
+  Thread, konzol, panel és NFC konfigurációt tartalmazza.
+- A `SECURITY.md` a biztonsági határt és az éles használat korlátait írja le.
+
+Firmware-kép, flash dump, Matter fabric adat, PIN, privát kulcs, tartós
+Aliro-kulcs, hálózati cím és üzembe helyezett eszközállapot nincs a tárolóban.
+
+#### Előfeltételek és SDK-k telepítése
+
+A parancsok a hivatalos
+[ESP-IDF telepítési útmutatót](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/)
+és az
+[ESP-Matter fejlesztői útmutatót](https://docs.espressif.com/projects/esp-matter/en/latest/esp32/developing.html)
+követik.
+
+##### macOS
+
+Telepítsd az Xcode parancssori eszközöket és a Homebrew-csomagokat:
+
+```bash
+xcode-select --install
+brew install libgcrypt glib pixman sdl2 libslirp dfu-util cmake ninja ccache python
+```
+
+##### Ubuntu vagy Debian
+
+Telepítsd az ESP-IDF és a Matter gazdagép-függőségeit:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  git gcc g++ flex bison gperf pkg-config cmake curl wget ccache ninja-build \
+  python3 python3-venv python3-dev python3-pip libssl-dev libffi-dev \
+  libdbus-1-dev libglib2.0-dev libavahi-client-dev unzip \
+  libgirepository1.0-dev libcairo2-dev libreadline-dev libevent-dev \
+  default-jre dfu-util libusb-1.0-0
+```
+
+A Matterhez Python 3.11 vagy újabb kell. Ubuntu 22.04-en a Python 3.11-et
+külön kellhet telepíteni, mielőtt továbbmész.
+
+##### ESP-IDF 6.0.2 és ESP-Matter
+
+A projekt által használt pontos verziókat telepítsd:
+
+```bash
+mkdir -p ~/esp
+cd ~/esp
+
+git clone --recursive --branch v6.0.2 \
+  https://github.com/espressif/esp-idf.git
+cd esp-idf
+./install.sh
+source ./export.sh
+cd ..
+
+git clone https://github.com/espressif/esp-matter.git
+cd esp-matter
+git checkout 59574f3fb62fddc690b4127fd3a4a43cfce4245e
+git submodule update --init --recursive
+./install.sh
+source ./export.sh
+```
+
+Új terminál megnyitásakor mindkét környezetet töltsd be:
+
+```bash
+source ~/esp/esp-idf/export.sh
+source ~/esp/esp-matter/export.sh
+```
+
+#### Build és flash
+
+A kicsekkolt `~/esp/esp-matter` könyvtárból:
+
+```bash
+cd ~/esp/esp-matter
+
+git apply /path/to/m5stack-nanoc6-aliro-reader/patches/0001-nanoc6-aliro-credential-attribution.patch
+git apply /path/to/m5stack-nanoc6-aliro-reader/patches/0002-selectable-wifi-thread-mode.patch
+cp /path/to/m5stack-nanoc6-aliro-reader/config/sdkconfig.defaults.nanoc6_aliro_nfc \
+  examples/door_lock/sdkconfig.defaults.nanoc6_aliro_nfc
+
+cd examples/door_lock
+idf.py -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.nanoc6_aliro_nfc set-target esp32c6
+idf.py build
+idf.py -p /dev/your-device-port flash monitor
+```
+
+Az ESP-IDF komponenskezelő a konfigurálás közben tölti le a deklarált Aliro- és
+M5Stack NFC-függőségeket.
+
+#### Wi-Fi vagy Thread választása a commissioning előtt
+
+A firmware mindkét transzportot lefordítja, és pontosan egyet indít el. Az első
+flash és a gyári visszaállítás után a Thread az alapértelmezett. A választott
+mód az NVS-ben tárolódik, és a szokásos újraindítást megőrzi.
+
+Bootoláskor a NanoC6 RGB LED körülbelül 1,2 másodpercig mutatja a választott
+transzportot:
+
+- kék: Thread
+- cián: Wi-Fi
+
+A NanoC6 gombja, mielőtt az olvasó Matter fabricbe kerül:
+
+- egy gombnyomás: a példa zárállapotának váltása, ahogy az upstream
+  ajtózár-mintában
+- **öt egymást követő gombnyomás:** teljes Matter gyári visszaállítás; törli a
+  fabricet, a hálózatot és az üzembe helyezett Aliro credential állapotot, és
+  a Threadet állítja vissza alapértelmezett transzportnak
+- **nyolc egymást követő gombnyomás:** Thread/Wi-Fi váltása, az újonnan
+  választott szín jelzése, majd újraindítás abba a módba
+
+A nyolc gombnyomásos választó **csak addig fogadott, amíg az eszköznek nincs
+üzembe helyezett Matter fabricje**. Ha már párosítva van, először az öt
+gombnyomásos gyári visszaállítás kell, és csak utána a nyolc gombnyomás a másik
+transzporthoz. A több gombnyomásos műveletek a sorozat vége után futnak le,
+ezért az öt gombnyomásos művelet a nyolc gombnyomás felé vezető úton nem indul el.
+
+#### Üzembe helyezés és ellenőrzés
+
+1. Flash-eld a firmware-t, és a példa által kiírt Matter onboarding adatokkal
+   add hozzá a zárat az Apple Home-hoz vagy egy másik kompatibilis
+   Matter-kontrollerhez. A Wi-Fi-t vagy a Threadet a gombbal még e lépés előtt
+   válaszd ki.
+2. Engedd, hogy az Apple Home kiadja a Home Key credentialt.
+3. Tartsd az iPhone-t vagy az Apple Watchot az NFC-olvasóhoz.
+4. Ellenőrizd, hogy a soros napló sikeres Aliro-tranzakciót, valamint feloldott
+   Matter-felhasználót és credential-indexet ír.
+
+Várt naplóalak, csak példabeli azonosítókkal:
+
+```text
+Aliro NFC transaction completed successfully
+Aliro credential resolved: user=<user-index> credential-type=<type> credential-index=<index>
+Unlock event: source=aliro user=<user-index> credential-type=<type> credential-index=<index>
+```
+
+A nyers credential adat szándékosan nem kerül a naplóba.
+
+A diagnosztikai konzol a kapacitást és a felhasználó–credential hivatkozásokat
+tudja megnézni:
+
+```text
+matter esp dl status
+matter esp dl users
+```
+
+##### Android home key (Google Home és Google Wallet)
+
+Ebben a tárolóban nincs Aliro-kulcsot gyártó eszköz. Nincs benne olyan Android-alkalmazás,
+szkript vagy konzolparancs, amely olvasó-kulcspárt vagy telefonos credentialt
+hozna létre. A telefon az Aliro user device: azt a credentialt tárolja, amelyet
+egy Matter-adminisztrátor helyezett üzembe, és NFC-n mutatja be.
+
+Az Espressif
+[Aliro SDK-bejelentése](https://developer.espressif.com/blog/2026/07/espressif-aliro-solution/)
+ezt a kettéválasztást írja le. A Matter-adminisztrátor a `SetAliroReaderConfig`
+paranccsal írja az olvasó konfigurációját, és a `ClearAliroReaderConfig`
+paranccsal törli. A user device az a telefon vagy viselhető eszköz, amely a
+hozzáférési credentialt tartja. A CSA
+[Aliro GYIK](https://csa-iot.org/all-solutions/aliro/aliro-faq/) az Aliro-t és a
+Mattert egymást kiegészítő szabványként kezeli: az Aliro a nyílásnál zajló,
+telefont kulcsként használó tranzakció, a Matter pedig a vezérlési út. A
+[rögzített esp-matter ajtózár-példa](https://github.com/espressif/esp-matter/blob/59574f3fb62fddc690b4127fd3a4a43cfce4245e/examples/door_lock/README.md)
+csak az Apple-utat dokumentálja: commissioning után az Apple Home magától ad
+kulcsot az Apple Wallethez. A jelenlegi
+[`esp-aliro` README](https://github.com/espressif/esp-aliro/blob/main/README.md),
+ez az ajtózár-README és az Aliro SDK-bejelentés Androidos kulcsgeneráló
+parancsot nem írnak le.
+
+Androidon a közzétett otthoni folyamat egy digitális home key a Google
+Walletben, amelyet a Google Home alkalmazás ad ki. A kulcs a Google
+alkalmazásain belül jön létre. Az Espressif önálló
+[aliro_reader példája](https://github.com/espressif/esp-aliro/tree/main/examples/aliro_reader)
+más összeállítás: az Aliro SDK-bejelentés szerint fix kulcspárt és
+csoportazonosítót használ, és éles hozzáférési pontot egy hozzáférés-kezelőnek
+kell Matteren vagy más alkalmazásprotokollon konfigurálnia. Ez a firmware a
+Matter ajtózár-utat követi.
+
+A Google 2026. november 11-én jelentette be a folyamatot. A
+[2026. december 9-i Google Home kiadási jegyzetek](https://support.google.com/googlehome/thread/480804171/google-home-release-notes-december-9th?hl=en)
+általános elérhetőségnek nevezik, amely a támogatott Android-telefonokra és az
+Aliro-kompatibilis zárakra fokozatosan érkezik. Az alábbi felületi lépések a
+Google szövegéből valók. Ezt az olvasót Google Home-mal és Google Wallettel
+még nem validálták.
+
+A Google
+[home key bejelentése](https://support.google.com/googlehome/thread/477084054/introducing-home-keys-in-google-wallet-for-compatible-smart-locks-in-the-google-home-app?hl=en)
+ezeket a feltételeket írja:
+
+- Aliro-t támogató, Matter-tanúsított okoszár. A bevezetéskor megnevezett zárak
+  az Aqara U400, a Schlage Sense Pro és a Nuki Keypad 2 NFC.
+- Matter hub Thread border routerrel. Az ott megnevezett hubok: Nest Hub
+  (2. generáció), Nest Hub Max, Nest Wifi Pro és Google TV Streamer.
+- NFC-képes, Android 9 vagy újabb telefont futtató készülék, aktuális Google
+  Home és Google Wallet alkalmazással.
+- A Wear OS órák a bejelentésben felsorolt induló támogatáson kívül esnek. Az
+  ultraszéles sávú „Unlock on approach” Aliro UWB-t igényel a telefonon és a
+  záron is. Ennek a buildnek az Aliro-transzportja NFC, az ST25R3916-on
+  keresztül. Az Espressif bejelentése a Bluetooth LE-t és az UWB-t az SDK
+  későbbi kiadásaként sorolja.
+
+A home key a Google Home-beli otthonhoz kötődik. A Google szerint egy kulcs
+ezután az otthon minden kompatibilis Aliro-zárjával működik, a háztartás tagja
+a saját Walletjébe veheti fel a saját kulcsát, és ugyanaz a Google-fiók minden
+olyan kompatibilis eszközre megkapja a kulcsot, amelyen a Google Wallet be van
+jelentkezve. A Google Home egy otthonához egy ilyen kulcs tartozhat.
+
+Ha a Google hubfeltételét követed, hagyd az olvasót Threaden. A Thread az első
+flash és a gyári visszaállítás után eleve az alapértelmezett. **Öt egymást
+követő gombnyomás teljes Matter gyári visszaállítást végez:** törli a fabricet,
+a hálózatot és az üzembe helyezett Aliro credential állapotot, és visszaállítja
+a Threadet. **Nyolc egymást követő gombnyomás csak akkor vált Thread és Wi-Fi
+között, ha az olvasónak nincs üzembe helyezett Matter fabricje.**
+
+A Matter onboarding adatot, a Google Home-ban létrehozott jelkódot és minden
+kulcsot hagyd ki ebből a README-ből, az issue-kból és a naplókból.
+
+**Első beállítás**, ahogy a
+[Google Wallet lakáskulcs-súgója](https://support.google.com/wallet/answer/16759973)
+közzéteszi:
+
+1. Kövesd a zár gyártójának útmutatóját, és nyisd meg a Google Home-ot, amikor
+   a telepítés kéri.
+2. Ha a zár már a Google Home-ban van, nyisd meg a Home vagy az eszköz
+   beállításait, és válaszd a **Google Wallet Key** pontot.
+3. Válaszd a **Get Started** lehetőséget.
+4. Hozz létre jelkódot (passcode).
+5. Koppints a **Next**, majd az **Add a key**, majd ismét a **Next** gombra.
+6. Koppints az **Add to Wallet** gombra.
+
+**Ha a zár már a Google Home-ban van**, ugyanez az oldal ezt írja:
+
+1. Nyisd meg a Google Home alkalmazást az Android-telefonon.
+2. Koppints a **Home**, majd az **All devices**, majd a zár elemre.
+3. Koppints a **Settings** elemre.
+4. Koppints a **Google Wallet key** elemre.
+
+A bejelentés a későbbi hozzáadáshoz a **Home settings > Google Wallet key**
+utat is megnevezi. A súgó ennél a későbbi útnál a **Google Wallet key**
+koppintásnál megáll, ezért az utána jövő képernyő az, amit az alkalmazás
+éppen mutat.
+
+Az olvasót a példa által kiírt Matter onboarding adatokkal kell üzembe helyezni.
+A Google Matter-telepítési cikke, amelyre a lakáskulcs-súgó hivatkozik:
+[Set up, manage, and control Matter-enabled devices with Google Home](https://support.google.com/googlehome/answer/13127223).
+Tartsd a telefon hátulját az NFC-olvasóhoz. A várt soros napló alakja megegyezik
+a fenti Apple Home lépésekével. A nyers credential adat továbbra sem kerül a naplóba.
+
+A Google oldalai eltérnek abban, hogy a telefonnak alapból feloldottnak kell-e
+lennie. A lakáskulcs-súgó szerint ébreszd fel és oldd fel a telefont, és van
+olyan beállítás, amellyel a kulcs zárolt telefon mellett is használható. A
+home key GYIK szerint a koppintás alapból működik, ha a telefont az utóbbi
+néhány órában feloldották, és ezt a Google Wallet **Require device unlock**
+beállítása változtatja meg. Hogy ez az olvasó melyik alapértelmezést látja,
+ellenőrizetlen.
+
+###### Samsung Wallet
+
+A Samsung Wallet
+[Digital Home Key](https://news.samsung.com/global/samsung-wallet-launches-digital-home-key-for-smart-door-locks)
+funkciója (2026. március 2.) szintén Aliro-t használ. A Samsung szerint a
+kompatibilis zárat a SmartThingsben, Matteren keresztül kell beállítani, és ez
+a folyamat Digital Home Key-t adhat a Samsung Wallethez. Ehhez az olvasóhoz az
+NFC-s koppintás illeszkedik. A bejelentésben megnevezett zárpartnerek: Aqara,
+Nuki, Schlage és Xthings. Az elérhetőség a Galaxy-modelltől, a régiótól és
+ezeknek a gyártóknak a bevezetésétől függ.
+
+Ezt a tárolót Samsung Wallettel nem validálták. A telefonnak olyan Wallethez
+vagy beléptető rendszerhez tartozó Aliro credentialt kell tartania, amely
+elfogadja az olvasót. A készülék NFC-je önmagában nem hozza létre ezt a
+credentialt.
+
+###### Nyitott pontok
+
+Ezek a pontok ennél az olvasónál lezáratlanok:
+
+- A Google Home és a Google Wallet elfogadása ennél a kísérleti Door Locknál
+  ellenőrizetlen. A fenti induló lista más zárakat nevez meg.
+- Az, hogy a Google Home elküldi-e a `SetAliroReaderConfig` parancsot és egy
+  Aliro endpoint credentialt ennek a firmware-nek, ellenőrizetlen.
+- A Google írásos feltételei között Thread border routerrel rendelkező hub is
+  szerepel. Ez a firmware Wi-Fi-n is üzembe helyezhető. Az, hogy Wi-Fi módban
+  is kap-e Wallet-kulcsot, ellenőrizetlen.
+- A Google Home hozzáadása úgy, hogy az olvasó már Apple fabricen van,
+  ellenőrizetlen. Ha tiszta üzembe helyezés kell, az öt gombnyomás a fenti
+  teljes gyári visszaállítás, beleértve az üzembe helyezett Aliro credentialt.
+- A Google első beállítási listáján szereplő jelkód ebben a tárolóban nincs
+  definiálva. Maradjon titokban. Az, hogy ezen a firmware-en melyik Matter
+  credential-típussá válik, ellenőrizetlen.
+- A már üzembe helyezett zár **Google Wallet key** pontja utáni képernyők csak
+  részben vannak leírva.
+- A telefonfeloldás alapértelmezése a Google Wallet súgójában és a Home GYIK-ben
+  eltér. A viselkedés ezen az olvasón ellenőrizetlen.
+- A Samsung Wallet, a Wear OS, az UWB-s nyitás és a Bluetooth LE Aliro kívül
+  esik azon, amit ez az NFC-s build bemutatott. A CSA Aliro GYIK az NFC-t, a
+  Bluetooth LE-t és az UWB-t sorolja Aliro-transzportként; ennek a firmware-nek
+  a megvalósított transzportja az NFC.
+
+#### A hozzárendelés működése
+
+Az Aliro SDK a fast tranzakcióhoz tartozó nyilvános hozzáférési credential
+kulcsát az NVS-alapú persistent-key cache-ben tárolja. Sikeres tranzakció után
+a patch megkeresi a legutóbb használt cache-bejegyzést, csak a nyilvános
+kulcsát olvassa ki, és a memóriában összeveti az engedélyezett
+Matter-felhasználók üzembe helyezett Aliro endpoint credentialjeivel. A találat
+a Matter `LockOperation` eseményhez kapcsolódik.
+
+A credential anyaga így kimarad a naplókból, az esemény pedig használható egy
+Matter-kontroller vagy egy magasabb szintű automatizálás számára.
+
+#### Fontos korlátok
+
+- Ez referencia-implementáció, éles beléptető terméknek nem készült.
+- A NanoC6 4 MB-os flashje a kéttranszportos firmware két példányát nem tárolja.
+  Ez a build ezért egy nagy factory application partíciót használ, és nincs
+  két slotos OTA-frissítés vagy OTA-rollback. A frissítés vezetékes flasht
+  igényel, hacsak nem használsz ettől eltérő, elég nagy flash-kiosztást.
+- Futás közbeni váltás szándékosan nincs. A transzport csak akkor váltható, ha
+  az olvasó még nincs üzembe helyezve, és újraindítás után lép életbe.
+- A transzportválasztó a rögzített commiton az `esp-matter` belső indulását és
+  a Network Commissioning integrációt módosítja. SDK-frissítés után újra ellenőrizni
+  kell.
+- A hozzárendelő kód jelenleg a tesztelt `esp_aliro_lib` verzió belső
+  NVS-sémájára támaszkodik. SDK-frissítés után újra ellenőrizni kell.
+- Az upstream ajtózár-példa az aktuátor mozgását szimulálja. Valódi ajtó
+  vezérlése előtt külön felülvizsgált hardver, biztonság és hibakezelés kell.
+- Az Aliro-kontroller viselkedése és a credential elrendezése ökoszisztémánként
+  és a későbbi szoftverkiadásokban eltérhet.
+
+#### Licenc és forrásmegjelölés
+
+A tárolóban lévő eredeti munka MIT licenc alatt áll. A patch az Espressif
+`esp-matter` ajtózár-példáját célozza; az upstream fájlok és függőségek a saját
+licencük alatt maradnak. A részletek a `NOTICE` fájlban vannak.
